@@ -148,6 +148,44 @@ describe("Phase 2 Stage 2.1 — Super Admin CLI Provisioning & Emergency Recover
         })
       ).rejects.toThrow(/Explicit confirmPromotion flag required/);
     });
+
+    it("should reject promotion of deactivated user without explicit confirmReactivation", async () => {
+      await User.findByIdAndUpdate(existingPharmacist._id, { isActive: false });
+
+      await expect(
+        runBootstrap({
+          email: "pharmacist@padmavati.com",
+          password: "NewSuperAdminPass123!",
+          confirmPassword: "NewSuperAdminPass123!",
+          interactive: false,
+          confirmPromotion: true,
+          confirmReactivation: false,
+        })
+      ).rejects.toThrow(/Explicit confirmReactivation flag required/);
+
+      // Verify user remains deactivated
+      const check = await User.findById(existingPharmacist._id);
+      expect(check.isActive).toBe(false);
+      expect(check.isSuperAdmin).toBe(false);
+    });
+
+    it("should reactivate deactivated user when confirmReactivation is true", async () => {
+      await User.findByIdAndUpdate(existingPharmacist._id, { isActive: false });
+
+      const result = await runBootstrap({
+        email: "pharmacist@padmavati.com",
+        password: "NewSuperAdminPass123!",
+        confirmPassword: "NewSuperAdminPass123!",
+        interactive: false,
+        confirmPromotion: true,
+        confirmReactivation: true,
+      });
+
+      expect(result.success).toBe(true);
+      const updated = await User.findById(existingPharmacist._id);
+      expect(updated.isActive).toBe(true);
+      expect(updated.isSuperAdmin).toBe(true);
+    });
   });
 
   describe("PlatformLock Concurrency & Lease Expiration", () => {

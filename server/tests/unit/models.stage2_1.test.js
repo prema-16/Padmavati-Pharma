@@ -241,6 +241,39 @@ describe("Phase 2 Stage 2.1 — Core Models & Index Verification", () => {
       ).rejects.toThrow();
     });
 
+    it("should normalize Unicode equivalent representations (NFKC) on save and query lookup", async () => {
+      // Full-width ASCII Unicode email: Ｒａｊｅｓｈ＠ｇｍａｉｌ．ｃｏｍ
+      const fullWidthEmail = "\uFF32\uFF41\uFF4A\uFF45\uFF53\uFF48\uFF20\uFF47\uFF4D\uFF41\uFF49\uFF4C\uFF0E\uFF43\uFF4F\uFF4D";
+      const standardEmail = "rajesh@gmail.com";
+
+      const customer = await CustomerAccount.create({
+        store: storeA._id,
+        name: "Unicode Customer",
+        email: fullWidthEmail,
+        password: "Password123!",
+      });
+
+      expect(customer.email).toBe(standardEmail);
+
+      // Verify query lookup using full-width email finds the document
+      const foundByUnicode = await CustomerAccount.findOne({
+        store: storeA._id,
+        email: fullWidthEmail,
+      });
+      expect(foundByUnicode).toBeDefined();
+      expect(foundByUnicode._id.toString()).toBe(customer._id.toString());
+
+      // Verify duplicate rejection with equivalent Unicode representation
+      await expect(
+        CustomerAccount.create({
+          store: storeA._id,
+          name: "Duplicate Unicode Customer",
+          email: standardEmail,
+          password: "Password456!",
+        })
+      ).rejects.toThrow();
+    });
+
     it("should generate a customer JWT containing storeId and type: 'customer'", () => {
       const customer = new CustomerAccount({
         store: storeA._id,
@@ -312,6 +345,23 @@ describe("Phase 2 Stage 2.1 — Core Models & Index Verification", () => {
       const acq2 = await PlatformLock.acquireLock(lockName, newOwner, 10000);
       expect(acq2.success).toBe(true);
       expect(acq2.lock.lockedBy).toBe(newOwner);
+    });
+
+    it("should ensure ONLY ONE process acquires lock under simultaneous Promise.all race", async () => {
+      const lockName = "simultaneous_race_lock";
+      const attempts = [
+        PlatformLock.acquireLock(lockName, "worker-alpha", 10000),
+        PlatformLock.acquireLock(lockName, "worker-beta", 10000),
+        PlatformLock.acquireLock(lockName, "worker-gamma", 10000),
+      ];
+
+      const results = await Promise.all(attempts);
+      const successful = results.filter((r) => r.success);
+      const failed = results.filter((r) => !r.success);
+
+      expect(successful).toHaveLength(1);
+      expect(failed).toHaveLength(2);
+      expect(["worker-alpha", "worker-beta", "worker-gamma"]).toContain(successful[0].lock.lockedBy);
     });
   });
 });

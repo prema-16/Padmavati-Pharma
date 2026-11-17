@@ -9,6 +9,11 @@ beforeAll(async () => {
   process.env.JWT_EXPIRE = "1h";
 
   replSet = await MongoMemoryReplSet.create({
+    instanceOpts: [
+      {
+        launchTimeout: 30000,
+      },
+    ],
     binary: {
       version: "7.0.14",
     },

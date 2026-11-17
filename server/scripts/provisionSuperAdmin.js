@@ -104,6 +104,7 @@ async function runBootstrap(options = {}) {
     confirmPassword: providedConfirmPassword,
     interactive = true,
     confirmPromotion = false,
+    confirmReactivation = false,
     leaseDurationMs = LEASE_DURATION_MS,
   } = options;
 
@@ -135,6 +136,7 @@ async function runBootstrap(options = {}) {
     // 3. Inspect existing user account with matching email
     const existingUser = await User.findOne({ email }).select("+password");
     let isPromotion = false;
+    let shouldReactivate = false;
 
     if (existingUser) {
       isPromotion = true;
@@ -145,10 +147,33 @@ async function runBootstrap(options = {}) {
         if (answer.toLowerCase() !== "yes") {
           throw new Error("Promotion cancelled by administrator.");
         }
-      } else if (!confirmPromotion) {
-        throw new Error(
-          `User account "${email}" exists. Explicit confirmPromotion flag required to promote.`
-        );
+
+        if (!existingUser.isActive) {
+          const reactivateAnswer = await promptTextInput(
+            `User account "${email}" is currently DEACTIVATED. Explicitly reactivate during promotion? (yes/no): `
+          );
+          if (reactivateAnswer.toLowerCase() === "yes") {
+            shouldReactivate = true;
+          } else {
+            throw new Error(
+              "PROMOTION BLOCKED: Target account is deactivated and reactivation was not approved."
+            );
+          }
+        }
+      } else {
+        if (!confirmPromotion) {
+          throw new Error(
+            `User account "${email}" exists. Explicit confirmPromotion flag required to promote.`
+          );
+        }
+        if (!existingUser.isActive) {
+          if (!confirmReactivation) {
+            throw new Error(
+              `User account "${email}" is currently deactivated. Explicit confirmReactivation flag required to reactivate during promotion.`
+            );
+          }
+          shouldReactivate = true;
+        }
       }
     }
 
@@ -186,6 +211,9 @@ async function runBootstrap(options = {}) {
     let adminRecord;
     if (isPromotion) {
       existingUser.isSuperAdmin = true;
+      if (shouldReactivate) {
+        existingUser.isActive = true;
+      }
       existingUser.password = password; // pre-save hook will hash with bcrypt 12 rounds
       existingUser.tokenVersion = (existingUser.tokenVersion || 0) + 1; // Invalidate all prior sessions
       existingUser.passwordChangedAt = new Date();

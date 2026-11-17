@@ -2,6 +2,11 @@ const mongoose = require("mongoose");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 
+function normalizeEmail(val) {
+  if (typeof val !== "string") return val;
+  return val.trim().toLowerCase().normalize("NFKC");
+}
+
 const addressSchema = new mongoose.Schema(
   {
     street: { type: String, required: [true, "Street address is required"], trim: true },
@@ -32,6 +37,7 @@ const customerAccountSchema = new mongoose.Schema(
       required: [true, "Email is required"],
       lowercase: true,
       trim: true,
+      set: normalizeEmail,
       match: [/^\S+@\S+\.\S+$/, "Please provide a valid email address"],
     },
     password: {
@@ -85,5 +91,7 @@ customerAccountSchema.methods.getSignedCustomerJwtToken = function () {
     { expiresIn: process.env.JWT_EXPIRE || "7d" }
   );
 };
+
+customerAccountSchema.statics.normalizeEmail = normalizeEmail;
 
 module.exports = mongoose.model("CustomerAccount", customerAccountSchema);
