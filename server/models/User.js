@@ -19,6 +19,7 @@ const userSchema = new mongoose.Schema(
     resetPasswordToken: String,
     resetPasswordExpire: Date,
     isActive: { type: Boolean, default: true },
+    isSuperAdmin: { type: Boolean, default: false },
     lastLogin: Date,
     tokenVersion: { type: Number, default: 0 },
     passwordChangedAt: { type: Date },
