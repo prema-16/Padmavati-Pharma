@@ -1,6 +1,8 @@
 const crypto = require("crypto");
 const User = require("../models/User");
 const sendEmail = require("../utils/sendEmail");
+const loginThrottle = require("../middleware/loginThrottle");
+const logger = require("../utils/logger");
 
 // Helper: send token response
 const sendToken = (user, statusCode, res) => {
@@ -44,16 +46,35 @@ exports.login = async (req, res, next) => {
       return res.status(400).json({ success: false, message: "Please provide email and password" });
 
     const user = await User.findOne({ email }).select("+password");
-    if (!user || !(await user.matchPassword(password)))
+    if (!user || !(await user.matchPassword(password))) {
+      loginThrottle.recordFailedAttempt(email);
       return res.status(401).json({ success: false, message: "Invalid credentials" });
+    }
 
-    if (!user.isActive)
+    if (!user.isActive) {
+      loginThrottle.recordFailedAttempt(email);
       return res.status(401).json({ success: false, message: "Account deactivated. Contact admin." });
+    }
+
+    loginThrottle.clearAttempts(email);
 
     // update last login without triggering pre-save hook
     await User.findByIdAndUpdate(user._id, { lastLogin: new Date() });
 
     sendToken(user, 200, res);
+  } catch (err) {
+    next(err);
+  }
+};
+
+// @POST /api/auth/logout
+exports.logout = async (req, res, next) => {
+  try {
+    await User.findByIdAndUpdate(req.user._id, { $inc: { tokenVersion: 1 } });
+    if (req.user.email) {
+      loginThrottle.clearAttempts(req.user.email);
+    }
+    res.json({ success: true, message: "Logged out successfully" });
   } catch (err) {
     next(err);
   }
@@ -89,7 +110,10 @@ exports.changePassword = async (req, res, next) => {
       return res.status(400).json({ success: false, message: "Current password is incorrect" });
 
     user.password = newPassword;
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
+    user.passwordChangedAt = new Date();
     await user.save();
+
     sendToken(user, 200, res);
   } catch (err) {
     next(err);
@@ -144,7 +168,7 @@ exports.forgotPassword = async (req, res, next) => {
       user.resetPasswordToken = undefined;
       user.resetPasswordExpire = undefined;
       await user.save();
-      console.error("Email send error:", emailErr.message);
+      logger.error("Email send error", { error: emailErr.message });
       return res.status(500).json({ success: false, message: "Email could not be sent. Please try again later." });
     }
   } catch (err) {
@@ -163,9 +187,12 @@ exports.resetPassword = async (req, res, next) => {
 
     if (!user) return res.status(400).json({ success: false, message: "Invalid or expired token" });
 
+    // Single-use: immediately consume token and bump tokenVersion to invalidate existing sessions
     user.password = req.body.password;
     user.resetPasswordToken = undefined;
     user.resetPasswordExpire = undefined;
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
+    user.passwordChangedAt = new Date();
     await user.save();
 
     sendToken(user, 200, res);

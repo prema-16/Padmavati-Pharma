@@ -7,6 +7,7 @@ const categorySchema = new mongoose.Schema(
     image: String,
     isActive: { type: Boolean, default: true },
     productCount: { type: Number, default: 0 },
+    deletedAt: { type: Date },
   },
   { timestamps: true }
 );

@@ -32,6 +32,8 @@ const orderSchema = new mongoose.Schema(
     notes: String,
     cancelReason: String,
     deliveredAt: Date,
+    cancelledAt: { type: Date },
+    idempotencyKey: { type: String },
     statusHistory: [
       {
         status: String,
@@ -44,11 +46,6 @@ const orderSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-orderSchema.pre("save", async function () {
-  if (!this.orderNumber) {
-    const count = await mongoose.model("Order").countDocuments();
-    this.orderNumber = `ORD-${Date.now()}-${count + 1}`;
-  }
-});
+orderSchema.index({ idempotencyKey: 1 }, { unique: true, sparse: true });
 
 module.exports = mongoose.model("Order", orderSchema);

@@ -1,4 +1,5 @@
 const nodemailer = require("nodemailer");
+const logger = require("./logger");
 
 const sendEmail = async ({ to, subject, html }) => {
   const transporter = nodemailer.createTransport({
@@ -18,7 +19,11 @@ const sendEmail = async ({ to, subject, html }) => {
     greetingTimeout: 10000,
   });
 
-  console.log(`[SMTP] Attempting email send. Host: ${transporter.options.host}, Port: ${transporter.options.port}, Secure: ${transporter.options.secure}, User: ${transporter.options.auth.user}`);
+  logger.debug("Attempting email dispatch", {
+    host: transporter.options.host,
+    port: transporter.options.port,
+    recipient: to,
+  });
 
   const info = await transporter.sendMail({
     from: `"${process.env.APP_NAME || "Padmavati Pharma"}" <${process.env.EMAIL_USER}>`,
@@ -27,7 +32,11 @@ const sendEmail = async ({ to, subject, html }) => {
     html,
   });
 
-  console.log("Email sent:", info.messageId);
+  logger.info("Email dispatched successfully", {
+    messageId: info.messageId,
+    recipient: to,
+  });
+
   return info;
 };
 

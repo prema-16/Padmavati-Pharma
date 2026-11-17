@@ -1,8 +1,18 @@
+const logger = require("../utils/logger");
+
 const errorHandler = (err, req, res, next) => {
   let error = { ...err };
   error.message = err.message;
 
-  console.error("❌", err);
+  logger.error("Unhandled API Error", {
+    message: err.message,
+    name: err.name,
+    code: err.code,
+    stack: process.env.NODE_ENV === "development" ? err.stack : undefined,
+    requestId: req.id,
+    path: req.originalUrl,
+    method: req.method,
+  });
 
   // Mongoose bad ObjectId
   if (err.name === "CastError") {
@@ -12,7 +22,7 @@ const errorHandler = (err, req, res, next) => {
 
   // Mongoose duplicate key
   if (err.code === 11000) {
-    const field = Object.keys(err.keyValue)[0];
+    const field = err.keyValue ? Object.keys(err.keyValue)[0] : "Resource";
     error.message = `${field.charAt(0).toUpperCase() + field.slice(1)} already exists`;
     return res.status(400).json({ success: false, message: error.message });
   }
@@ -26,6 +36,7 @@ const errorHandler = (err, req, res, next) => {
   res.status(err.statusCode || 500).json({
     success: false,
     message: error.message || "Server Error",
+    ...(process.env.NODE_ENV === "development" && { stack: err.stack }),
   });
 };
 

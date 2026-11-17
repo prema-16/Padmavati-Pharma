@@ -6,6 +6,8 @@ client/node_modules/
 # Environment
 .env
 server/.env
+server/.env.test
+server/.env.development
 client/.env
 
 # Build output
@@ -20,6 +22,8 @@ server/public/reports/
 # Logs
 *.log
 npm-debug.log*
+coverage/
+server/coverage/
 
 # OS
 .DS_Store
