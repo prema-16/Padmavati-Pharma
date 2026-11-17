@@ -1,6 +1,7 @@
 const Product = require("../models/Product");
 const User = require("../models/User");
 const Order = require("../models/Order");
+const logger = require("../utils/logger");
 
 // @GET /api/admin/dashboard
 exports.getDashboard = async (req, res, next) => {
@@ -17,15 +18,20 @@ exports.getDashboard = async (req, res, next) => {
 
     const recentOrders = await Order.find()
       .populate("user", "name email companyName")
-      .sort("-createdAt").limit(8);
+      .sort("-createdAt")
+      .limit(8);
 
     const lowStock = await Product.find({ stock: { $lt: 10 }, isActive: true })
-      .select("name stock").limit(10);
+      .select("name stock")
+      .limit(10);
 
     const expiringProducts = await Product.find({
       expiryDate: { $gte: new Date(), $lte: new Date(Date.now() + 30 * 86400000) },
       isActive: true,
-    }).select("name expiryDate").sort("expiryDate").limit(10);
+    })
+      .select("name expiryDate")
+      .sort("expiryDate")
+      .limit(10);
 
     const monthlySales = await Order.aggregate([
       { $match: { createdAt: { $gte: new Date(new Date().getFullYear(), 0, 1) } } },
@@ -52,7 +58,9 @@ exports.getDashboard = async (req, res, next) => {
       monthlySales,
       topProducts,
     });
-  } catch (err) { next(err); }
+  } catch (err) {
+    next(err);
+  }
 };
 
 // @GET /api/admin/users
@@ -64,16 +72,40 @@ exports.getUsers = async (req, res, next) => {
     const total = await User.countDocuments(query);
     const users = await User.find(query).select("-password").sort("-createdAt").skip(skip).limit(parseInt(limit));
     res.json({ success: true, users, total, totalPages: Math.ceil(total / parseInt(limit)) });
-  } catch (err) { next(err); }
+  } catch (err) {
+    next(err);
+  }
 };
 
 // @PUT /api/admin/users/:id/role
 exports.updateUserRole = async (req, res, next) => {
   try {
-    const user = await User.findByIdAndUpdate(req.params.id, { role: req.body.role }, { new: true });
+    const allowedRoles = ["owner", "staff", "customer"];
+    if (!allowedRoles.includes(req.body.role)) {
+      return res.status(422).json({
+        success: false,
+        message: "Invalid role specified",
+      });
+    }
+
+    const user = await User.findByIdAndUpdate(
+      req.params.id,
+      { role: req.body.role, $inc: { tokenVersion: 1 } },
+      { new: true, runValidators: true }
+    );
     if (!user) return res.status(404).json({ success: false, message: "User not found" });
+
+    logger.info("Admin updated user role", {
+      targetUserId: user._id,
+      newRole: user.role,
+      adminId: req.user._id,
+      requestId: req.id,
+    });
+
     res.json({ success: true, user });
-  } catch (err) { next(err); }
+  } catch (err) {
+    next(err);
+  }
 };
 
 // @PUT /api/admin/users/:id/toggle
@@ -81,10 +113,25 @@ exports.toggleUserStatus = async (req, res, next) => {
   try {
     const user = await User.findById(req.params.id);
     if (!user) return res.status(404).json({ success: false, message: "User not found" });
+
     user.isActive = !user.isActive;
+    // Invalidate sessions when deactivating
+    if (!user.isActive) {
+      user.tokenVersion = (user.tokenVersion || 0) + 1;
+    }
     await user.save();
+
+    logger.info("Admin toggled user status", {
+      targetUserId: user._id,
+      isActive: user.isActive,
+      adminId: req.user._id,
+      requestId: req.id,
+    });
+
     res.json({ success: true, user });
-  } catch (err) { next(err); }
+  } catch (err) {
+    next(err);
+  }
 };
 
 // @GET /api/admin/reports/sales
@@ -96,5 +143,7 @@ exports.getSalesReport = async (req, res, next) => {
     const orders = await Order.find(query).populate("user", "name companyName").sort("-createdAt");
     const totalRevenue = orders.reduce((a, o) => a + o.totalPrice, 0);
     res.json({ success: true, orders, totalRevenue, totalOrders: orders.length });
-  } catch (err) { next(err); }
+  } catch (err) {
+    next(err);
+  }
 };

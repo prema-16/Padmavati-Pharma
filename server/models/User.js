@@ -20,6 +20,8 @@ const userSchema = new mongoose.Schema(
     resetPasswordExpire: Date,
     isActive: { type: Boolean, default: true },
     lastLogin: Date,
+    tokenVersion: { type: Number, default: 0 },
+    passwordChangedAt: { type: Date },
   },
   { timestamps: true }
 );
@@ -38,7 +40,7 @@ userSchema.methods.matchPassword = async function (enteredPassword) {
 // Generate JWT
 userSchema.methods.getSignedJwtToken = function () {
   return jwt.sign(
-    { id: this._id, role: this.role },
+    { id: this._id, role: this.role, tokenVersion: this.tokenVersion },
     process.env.JWT_SECRET,
     { expiresIn: process.env.JWT_EXPIRE }
   );

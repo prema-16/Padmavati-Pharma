@@ -1,9 +1,11 @@
 const router = require("express").Router();
 const ctrl = require("../controllers/reviewController");
 const { protect, authorize } = require("../middleware/auth");
+const validate = require("../middleware/validate");
+const { validateAddReview } = require("../middleware/validators/review.validators");
 
 router.get("/:productId", ctrl.getProductReviews);
-router.post("/", protect, ctrl.addReview);
+router.post("/", protect, validateAddReview, validate, ctrl.addReview);
 router.delete("/:id", protect, ctrl.deleteReview);
 
 // Admin

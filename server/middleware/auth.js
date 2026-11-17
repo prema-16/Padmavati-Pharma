@@ -25,6 +25,17 @@ exports.protect = async (req, res, next) => {
       return res.status(401).json({ success: false, message: "Account deactivated." });
     }
 
+    // Token version validation & revocation check
+    const currentVersion = req.user.tokenVersion || 0;
+    if (decoded.tokenVersion === undefined) {
+      // Legacy token during transition period: accepted only if user hasn't incremented version
+      if (currentVersion > 0) {
+        return res.status(401).json({ success: false, message: "Session revoked. Please log in again." });
+      }
+    } else if (decoded.tokenVersion !== currentVersion) {
+      return res.status(401).json({ success: false, message: "Session revoked. Please log in again." });
+    }
+
     next();
   } catch (err) {
     return res.status(401).json({ success: false, message: "Token invalid or expired." });
@@ -34,10 +45,10 @@ exports.protect = async (req, res, next) => {
 // Authorize roles
 exports.authorize = (...roles) => {
   return (req, res, next) => {
-    if (!roles.includes(req.user.role)) {
+    if (!req.user || !roles.includes(req.user.role)) {
       return res.status(403).json({
         success: false,
-        message: `Role '${req.user.role}' is not authorized to access this route.`,
+        message: `Role '${req.user ? req.user.role : "unknown"}' is not authorized to access this route.`,
       });
     }
     next();
