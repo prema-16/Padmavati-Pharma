@@ -86,7 +86,13 @@ if (process.env.NODE_ENV !== "test") {
 // Static files (uploaded images)
 app.use("/uploads", express.static(path.join(__dirname, "public/uploads")));
 
-// Routes
+// Routes — Phase 2 Dedicated Namespaces (Stage 2.3)
+app.use("/api/platform", require("./routes/platform"));
+app.use("/api/staff/auth", require("./routes/staffAuth"));
+app.use("/api/customer/auth", require("./routes/customerAuth"));
+app.use("/api/store-admin/staff", require("./routes/storeStaff"));
+
+// Routes — Preserved Business & Legacy Routes
 app.use("/api/auth", require("./routes/auth"));
 app.use("/api/products", require("./routes/products"));
 app.use("/api/categories", require("./routes/categories"));
