@@ -22,7 +22,8 @@ const errorHandler = (err, req, res, next) => {
 
   // Mongoose duplicate key
   if (err.code === 11000) {
-    const field = err.keyValue ? Object.keys(err.keyValue)[0] : "Resource";
+    const keys = err.keyValue ? Object.keys(err.keyValue) : [];
+    const field = keys.find((k) => k !== "store") || keys[0] || "Resource";
     error.message = `${field.charAt(0).toUpperCase() + field.slice(1)} already exists`;
     return res.status(400).json({ success: false, message: error.message });
   }

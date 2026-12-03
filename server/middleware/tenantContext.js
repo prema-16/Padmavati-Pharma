@@ -1,5 +1,7 @@
 const {
   resolveTenant,
+  extractHostname,
+  getSharedBackendHosts,
   TenantError,
 } = require("../utils/tenantResolution");
 const logger = require("../utils/logger");
@@ -148,8 +150,10 @@ async function resolveOptionalTenantContext(req, res, next) {
   }
 
   const selectors = extractSelectors(req);
+  const cleanHost = selectors.host ? extractHostname(selectors.host) : null;
+  const hasHostSelector = Boolean(cleanHost && !getSharedBackendHosts().has(cleanHost));
   const hasExplicitSelector = Boolean(
-    selectors.id || selectors.slug || selectors.pathSlug || req.headers["origin"] || req.headers["referer"]
+    selectors.id || selectors.slug || selectors.pathSlug || req.headers["origin"] || req.headers["referer"] || hasHostSelector
   );
 
   if (!hasExplicitSelector) {

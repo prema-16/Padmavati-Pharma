@@ -60,4 +60,6 @@ storeMembershipSchema.index({ store: 1, user: 1 }, { unique: true });
 storeMembershipSchema.index({ user: 1 });
 storeMembershipSchema.index({ store: 1, role: 1 });
 
+storeMembershipSchema.statics.ALLOWED_PERMISSIONS = [...ALLOWED_PERMISSIONS];
+
 module.exports = mongoose.model("StoreMembership", storeMembershipSchema);

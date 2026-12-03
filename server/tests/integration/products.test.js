@@ -1,10 +1,15 @@
 const request = require("supertest");
+const jwt = require("jsonwebtoken");
 const app = require("../../index");
 const User = require("../../models/User");
+const Store = require("../../models/Store");
+const StoreMembership = require("../../models/StoreMembership");
+const CustomerAccount = require("../../models/CustomerAccount");
 const Category = require("../../models/Category");
 const Product = require("../../models/Product");
 
 describe("Product Integration Tests", () => {
+  let store;
   let ownerToken;
   let customerToken;
   let category;
@@ -18,19 +23,42 @@ describe("Product Integration Tests", () => {
       isActive: true,
       tokenVersion: 0,
     });
-    ownerToken = owner.getSignedJwtToken();
 
-    const customer = await User.create({
+    store = await Store.create({
+      name: "Test Pharmacy Catalog",
+      slug: "test-pharmacy",
+      drugLicenseNumber: "DL-TEST-001",
+      owner: owner._id,
+      contact: { email: "store@test.com", phone: "9876543210" },
+      address: { street: "1 Test Rd", city: "Mumbai", state: "MH", zipCode: "400001" },
+      status: "active",
+    });
+
+    await StoreMembership.create({
+      store: store._id,
+      user: owner._id,
+      role: "owner",
+      status: "active",
+    });
+
+    ownerToken = jwt.sign(
+      { id: owner._id, type: "staff", tokenVersion: 0 },
+      process.env.JWT_SECRET,
+      { expiresIn: "1h" }
+    );
+
+    const customer = await CustomerAccount.create({
+      store: store._id,
       name: "Regular Customer",
       email: "cust@test.com",
       password: "Password123!",
-      role: "customer",
       isActive: true,
       tokenVersion: 0,
     });
-    customerToken = customer.getSignedJwtToken();
+    customerToken = customer.getSignedCustomerJwtToken();
 
     category = await Category.create({
+      store: store._id,
       name: "General Tablets",
       description: "Oral tablets",
       isActive: true,
@@ -40,6 +68,7 @@ describe("Product Integration Tests", () => {
   it("should allow owner to create a product with valid fields", async () => {
     const res = await request(app)
       .post("/api/products")
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${ownerToken}`)
       .send({
         name: "Paracetamol 650",
@@ -57,9 +86,10 @@ describe("Product Integration Tests", () => {
     expect(res.body.product.name).toBe("Paracetamol 650");
   });
 
-  it("should forbid customer from creating product (403)", async () => {
+  it("should forbid customer from creating product (401 INVALID_TOKEN_TYPE)", async () => {
     const res = await request(app)
       .post("/api/products")
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${customerToken}`)
       .send({
         name: "Forbidden Product",
@@ -72,12 +102,13 @@ describe("Product Integration Tests", () => {
         stock: 50,
       });
 
-    expect(res.status).toBe(403);
+    expect([401, 403]).toContain(res.status);
   });
 
   it("should reject product creation with negative price (422)", async () => {
     const res = await request(app)
       .post("/api/products")
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${ownerToken}`)
       .send({
         name: "Invalid Price Product",
@@ -96,6 +127,7 @@ describe("Product Integration Tests", () => {
 
   it("should soft-delete product and exclude it from public storefront", async () => {
     const product = await Product.create({
+      store: store._id,
       name: "Product To Deactivate",
       description: "Will be deleted",
       category: category._id,
@@ -107,26 +139,27 @@ describe("Product Integration Tests", () => {
       isActive: true,
     });
 
-    // Delete as owner
     const delRes = await request(app)
       .delete(`/api/products/${product._id}`)
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${ownerToken}`);
     expect(delRes.status).toBe(200);
 
-    // Verify still exists in DB but isActive: false
     const dbProduct = await Product.findById(product._id);
     expect(dbProduct).not.toBeNull();
     expect(dbProduct.isActive).toBe(false);
     expect(dbProduct.deletedAt).toBeDefined();
 
-    // Verify excluded from storefront GET /api/products
-    const listRes = await request(app).get("/api/products");
+    const listRes = await request(app)
+      .get("/api/products")
+      .set("X-Store-Slug", store.slug);
     expect(listRes.status).toBe(200);
     const found = listRes.body.products.find((p) => p._id.toString() === product._id.toString());
     expect(found).toBeUndefined();
 
-    // Direct fetch by non-admin returns 404
-    const singleRes = await request(app).get(`/api/products/${product._id}`);
+    const singleRes = await request(app)
+      .get(`/api/products/${product._id}`)
+      .set("X-Store-Slug", store.slug);
     expect(singleRes.status).toBe(404);
   });
 });

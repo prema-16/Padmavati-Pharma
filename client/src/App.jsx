@@ -4,6 +4,9 @@ import { useEffect } from "react";
 import Navbar from "./components/common/Navbar";
 import Footer from "./components/common/Footer";
 import BottomNav from "./components/common/BottomNav";
+import Spinner from "./components/common/Spinner";
+import TenantUnavailable from "./components/common/TenantUnavailable";
+import { useTenantBrand } from "./context/TenantBrandContext";
 
 // Public pages
 import Home from "./pages/Home";
@@ -17,6 +20,7 @@ import Login from "./pages/auth/Login";
 import Register from "./pages/auth/Register";
 import ForgotPassword from "./pages/auth/ForgotPassword";
 import ResetPassword from "./pages/auth/ResetPassword";
+import ActivateOwner from "./pages/auth/ActivateOwner";
 
 // Customer
 import Cart from "./pages/user/Cart";
@@ -36,6 +40,12 @@ import AdminOrderDetail from "./pages/admin/OrderDetail";
 import AdminUsers from "./pages/admin/Users";
 import AdminCategories from "./pages/admin/Categories";
 import AdminReviews from "./pages/admin/Reviews";
+import AdminSettings from "./pages/admin/Settings";
+
+// Platform Control
+import PlatformControl from "./pages/platform/PlatformControl";
+
+const STAFF_ROLES = ["owner", "admin", "manager", "staff"];
 
 // ── Scroll to top on every navigation ─────────────────────────
 function ScrollToTop() {
@@ -46,11 +56,12 @@ function ScrollToTop() {
 
 // ── Layout wrapper (Navbar + Footer) ──────────────────────────
 function PublicLayout() {
+  const { tenantError } = useTenantBrand();
   return (
     <div className="flex flex-col min-h-screen">
       <Navbar />
       <main className="flex-1 pb-mobile">
-        <Outlet />
+        {tenantError ? <TenantUnavailable error={tenantError} /> : <Outlet />}
       </main>
       <Footer />
       <BottomNav />
@@ -58,67 +69,101 @@ function PublicLayout() {
   );
 }
 
+// ── Requires resolved active pharmacy storefront ──────────────
+function StorefrontRoute() {
+  const { tenant, tenantError } = useTenantBrand();
+  if (tenantError) return <TenantUnavailable error={tenantError} />;
+  if (!tenant.isConfigured) return <TenantUnavailable mode="unconfigured" />;
+  return <Outlet />;
+}
+
 // ── Route guards ───────────────────────────────────────────────
 function PrivateRoute() {
-  const { token } = useSelector((s) => s.auth);
-  return token ? <Outlet /> : <Navigate to="/login" replace />;
+  const { token, user } = useSelector((s) => s.auth);
+  if (!token) return <Navigate to="/login" replace />;
+  if (user?.role && user.role !== "customer") return <Navigate to="/admin/dashboard" replace />;
+  return <Outlet />;
 }
 
 function AdminRoute() {
   const { token, user } = useSelector((s) => s.auth);
+  const { tenant, tenantError } = useTenantBrand();
+  if (tenantError) return <TenantUnavailable error={tenantError} />;
   if (!token) return <Navigate to="/login" replace />;
-  if (!["owner", "staff"].includes(user?.role)) return <Navigate to="/" replace />;
+  if (!STAFF_ROLES.includes(user?.role)) return <Navigate to="/" replace />;
+  if (!tenant.isConfigured) return <TenantUnavailable mode="unconfigured" />;
   return <Outlet />;
 }
 
 export default function App() {
+  const { pathname } = useLocation();
+  const { tenantLoading } = useTenantBrand();
+  const isBypassTenantGate =
+    pathname.startsWith("/platform") || pathname.startsWith("/activate-owner");
+
+  if (tenantLoading && !isBypassTenantGate) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <Spinner size="lg" label="Resolving storefront workspace..." />
+      </div>
+    );
+  }
+
   return (
     <>
       <ScrollToTop />
       <Routes>
-      {/* Auth pages — no Navbar/Footer */}
-      <Route path="/login" element={<Login />} />
-      <Route path="/register" element={<Register />} />
-      <Route path="/forgot-password" element={<ForgotPassword />} />
-      <Route path="/reset-password/:token" element={<ResetPassword />} />
+        {/* Veyora Control — isolated platform super-admin console */}
+        <Route path="/platform" element={<PlatformControl />} />
 
-      {/* Admin pages — own sidebar layout, no public Navbar */}
-      <Route element={<AdminRoute />}>
-        <Route element={<AdminLayout />}>
-          <Route path="/admin" element={<Navigate to="/admin/dashboard" replace />} />
-          <Route path="/admin/dashboard" element={<Dashboard />} />
-          <Route path="/admin/products" element={<AdminProducts />} />
-          <Route path="/admin/products/add" element={<ProductForm />} />
-          <Route path="/admin/products/edit/:id" element={<ProductForm />} />
-          <Route path="/admin/orders" element={<AdminOrders />} />
-          <Route path="/admin/orders/:id" element={<AdminOrderDetail />} />
-          <Route path="/admin/users" element={<AdminUsers />} />
-          <Route path="/admin/categories" element={<AdminCategories />} />
-          <Route path="/admin/reviews" element={<AdminReviews />} />
-        </Route>
-      </Route>
+        {/* Auth & Owner Activation pages — no Navbar/Footer */}
+        <Route path="/login" element={<Login />} />
+        <Route path="/register" element={<Register />} />
+        <Route path="/forgot-password" element={<ForgotPassword />} />
+        <Route path="/reset-password/:token" element={<ResetPassword />} />
+        <Route path="/activate-owner/:token" element={<ActivateOwner />} />
 
-      {/* Public + Customer pages — with Navbar/Footer */}
-      <Route element={<PublicLayout />}>
-        <Route path="/" element={<Home />} />
-        <Route path="/products" element={<Products />} />
-        <Route path="/products/:id" element={<ProductDetail />} />
-        <Route path="/about" element={<About />} />
-        <Route path="/contact" element={<Contact />} />
-
-        {/* Protected customer routes */}
-        <Route element={<PrivateRoute />}>
-          <Route path="/cart" element={<Cart />} />
-          <Route path="/checkout" element={<Checkout />} />
-          <Route path="/my-orders" element={<Orders />} />
-          <Route path="/orders/:id" element={<OrderDetail />} />
-          <Route path="/profile" element={<Profile />} />
-          <Route path="/wishlist" element={<Wishlist />} />
+        {/* Admin pages — own sidebar layout, no public Navbar */}
+        <Route element={<AdminRoute />}>
+          <Route element={<AdminLayout />}>
+            <Route path="/admin" element={<Navigate to="/admin/dashboard" replace />} />
+            <Route path="/admin/dashboard" element={<Dashboard />} />
+            <Route path="/admin/products" element={<AdminProducts />} />
+            <Route path="/admin/products/add" element={<ProductForm />} />
+            <Route path="/admin/products/edit/:id" element={<ProductForm />} />
+            <Route path="/admin/orders" element={<AdminOrders />} />
+            <Route path="/admin/orders/:id" element={<AdminOrderDetail />} />
+            <Route path="/admin/users" element={<AdminUsers />} />
+            <Route path="/admin/categories" element={<AdminCategories />} />
+            <Route path="/admin/reviews" element={<AdminReviews />} />
+            <Route path="/admin/settings" element={<AdminSettings />} />
+          </Route>
         </Route>
 
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Route>
-    </Routes>
+        {/* Public + Storefront pages — with Navbar/Footer */}
+        <Route element={<PublicLayout />}>
+          <Route path="/" element={<Home />} />
+          <Route path="/about" element={<About />} />
+          <Route path="/contact" element={<Contact />} />
+
+          {/* Storefront-scoped catalog & buyer commerce */}
+          <Route element={<StorefrontRoute />}>
+            <Route path="/products" element={<Products />} />
+            <Route path="/products/:id" element={<ProductDetail />} />
+
+            <Route element={<PrivateRoute />}>
+              <Route path="/cart" element={<Cart />} />
+              <Route path="/checkout" element={<Checkout />} />
+              <Route path="/my-orders" element={<Orders />} />
+              <Route path="/orders/:id" element={<OrderDetail />} />
+              <Route path="/profile" element={<Profile />} />
+              <Route path="/wishlist" element={<Wishlist />} />
+            </Route>
+          </Route>
+
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Route>
+      </Routes>
     </>
   );
 }

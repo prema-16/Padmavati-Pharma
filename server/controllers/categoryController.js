@@ -3,7 +3,11 @@ const Product = require("../models/Product");
 
 exports.getCategories = async (req, res, next) => {
   try {
-    const categories = await Category.find({ isActive: true }).sort("name");
+    const categories = await Category.find({
+      store: req.storeId,
+      isActive: true,
+      deletedAt: null,
+    }).sort("name");
     res.json({ success: true, categories });
   } catch (err) {
     next(err);
@@ -12,7 +16,10 @@ exports.getCategories = async (req, res, next) => {
 
 exports.getAllCategories = async (req, res, next) => {
   try {
-    const categories = await Category.find().sort("name");
+    const categories = await Category.find({
+      store: req.storeId,
+      deletedAt: null,
+    }).sort("name");
     res.json({ success: true, categories });
   } catch (err) {
     next(err);
@@ -21,7 +28,9 @@ exports.getAllCategories = async (req, res, next) => {
 
 exports.createCategory = async (req, res, next) => {
   try {
-    const category = await Category.create(req.body);
+    const data = { ...req.body };
+    delete data.store;
+    const category = await Category.create({ ...data, store: req.storeId });
     res.status(201).json({ success: true, category });
   } catch (err) {
     next(err);
@@ -30,7 +39,13 @@ exports.createCategory = async (req, res, next) => {
 
 exports.updateCategory = async (req, res, next) => {
   try {
-    const category = await Category.findByIdAndUpdate(req.params.id, req.body, { new: true, runValidators: true });
+    const data = { ...req.body };
+    delete data.store;
+    const category = await Category.findOneAndUpdate(
+      { _id: req.params.id, store: req.storeId, deletedAt: null },
+      data,
+      { new: true, runValidators: true }
+    );
     if (!category) return res.status(404).json({ success: false, message: "Category not found" });
     res.json({ success: true, category });
   } catch (err) {
@@ -40,11 +55,16 @@ exports.updateCategory = async (req, res, next) => {
 
 exports.deleteCategory = async (req, res, next) => {
   try {
-    const category = await Category.findById(req.params.id);
+    const category = await Category.findOne({
+      _id: req.params.id,
+      store: req.storeId,
+      deletedAt: null,
+    });
     if (!category) return res.status(404).json({ success: false, message: "Category not found" });
 
-    // Guard: check if active products are associated with this category
+    // Guard: check if active products are associated with this category inside this pharmacy store
     const activeProductsCount = await Product.countDocuments({
+      store: req.storeId,
       category: req.params.id,
       isActive: true,
     });

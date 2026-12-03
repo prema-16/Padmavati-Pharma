@@ -1,16 +1,24 @@
 const router = require("express").Router();
 const ctrl = require("../controllers/reviewController");
-const { protect, authorize } = require("../middleware/auth");
+const { requireTenantContext } = require("../middleware/tenantContext");
+const {
+  protectCustomer,
+  protectStaff,
+  requirePermission,
+} = require("../middleware/auth");
 const validate = require("../middleware/validate");
 const { validateAddReview } = require("../middleware/validators/review.validators");
 
-router.get("/:productId", ctrl.getProductReviews);
-router.post("/", protect, validateAddReview, validate, ctrl.addReview);
-router.delete("/:id", protect, ctrl.deleteReview);
+router.use(requireTenantContext);
 
-// Admin
-router.get("/admin/all", protect, authorize("owner", "staff"), ctrl.getAllReviews);
-router.put("/admin/:id/approve", protect, authorize("owner", "staff"), ctrl.approveReview);
-router.delete("/admin/:id", protect, authorize("owner", "staff"), ctrl.adminDeleteReview);
+// Admin moderation endpoints (must appear before /:productId)
+router.get("/admin/all", protectStaff, requirePermission("catalog:read"), ctrl.getAllReviews);
+router.put("/admin/:id/approve", protectStaff, requirePermission("catalog:write"), ctrl.approveReview);
+router.delete("/admin/:id", protectStaff, requirePermission("catalog:write"), ctrl.adminDeleteReview);
+
+// Public / customer storefront reviews
+router.get("/:productId", ctrl.getProductReviews);
+router.post("/", protectCustomer, validateAddReview, validate, ctrl.addReview);
+router.delete("/:id", protectCustomer, ctrl.deleteReview);
 
 module.exports = router;

@@ -14,10 +14,16 @@ const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 const SUFFIX_LENGTH = 6;
 
 /**
- * Generates a unique order number.
+ * Generates a unique order number using an optional store-configured prefix.
+ * @param {string} [prefix="ORD"]
  * @returns {string}  e.g. "ORD-20261116-X7K2QP"
  */
-function generateOrderNumber() {
+function generateOrderNumber(prefix = "ORD") {
+  const cleanPrefix =
+    typeof prefix === "string" && /^[A-Z0-9]{2,6}$/.test(prefix.trim().toUpperCase())
+      ? prefix.trim().toUpperCase()
+      : "ORD";
+
   // Build YYYYMMDD from UTC date
   const now = new Date();
   const year = now.getUTCFullYear();
@@ -38,7 +44,7 @@ function generateOrderNumber() {
     }
   }
 
-  return `ORD-${datePart}-${randomChars.join("")}`;
+  return `${cleanPrefix}-${datePart}-${randomChars.join("")}`;
 }
 
 module.exports = generateOrderNumber;

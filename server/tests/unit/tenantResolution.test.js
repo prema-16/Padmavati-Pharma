@@ -185,13 +185,15 @@ describe("Phase 2 Stage 2.2 — Tenant Resolution Utilities Unit Tests", () => {
       await expect(resolveSingleSource({ slug: "admin" })).rejects.toThrow(/Reserved slug/);
     });
 
-    it("should resolve Padmavati via allowlisted legacy storefront host", async () => {
-      const store = await resolveSingleSource({
-        host: "https://padmavati-pharma-e5mzwqqo9-premanand-londhe-s-projects.vercel.app",
+    it("should NOT auto-resolve Padmavati on legacy Vercel storefront hosts under Stage 2.7 clean platform", async () => {
+      await expect(
+        resolveSingleSource({
+          host: "https://padmavati-pharma-e5mzwqqo9-premanand-londhe-s-projects.vercel.app",
+        })
+      ).rejects.toMatchObject({
+        statusCode: 404,
+        code: "TENANT_NOT_FOUND",
       });
-      expect(store).toBeDefined();
-      expect(store.isTenantOne).toBe(true);
-      expect(store.slug).toBe("padmavati");
     });
 
     it("should NOT resolve Padmavati for shared backend API host", async () => {

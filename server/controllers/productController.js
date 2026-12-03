@@ -3,37 +3,59 @@ const Category = require("../models/Category");
 const InventoryLog = require("../models/InventoryLog");
 const logger = require("../utils/logger");
 
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 // @GET /api/products
 exports.getProducts = async (req, res, next) => {
   try {
-    const { search, category, sort = "-createdAt", page = 1, limit = 12, includeInactive } = req.query;
+    const {
+      search,
+      category,
+      sort = "-createdAt",
+      page = 1,
+      limit = 12,
+      includeInactive,
+      isActive,
+    } = req.query;
 
-    const isAdmin = req.user && ["owner", "staff"].includes(req.user.role);
-    const query = {};
+    const isAdmin = Boolean(req.user && req.membership);
+    const query = { store: req.storeId };
 
-    if (includeInactive === "true" && isAdmin) {
-      // Admins can view soft-deleted / inactive products when requested
+    if ((includeInactive === "true" || isActive === "all") && isAdmin) {
+      // Verified staff members of this pharmacy can inspect inactive SKUs
     } else {
       query.isActive = true;
     }
 
-    if (search) query.name = { $regex: search, $options: "i" };
-    if (category) query.category = category;
+    if (search && String(search).trim()) {
+      const rx = new RegExp(escapeRegex(String(search).trim()), "i");
+      query.$or = [{ name: rx }, { manufacturer: rx }];
+    }
+    if (category) {
+      query.category = category;
+    }
 
-    const skip = (parseInt(page) - 1) * parseInt(limit);
-    const total = await Product.countDocuments(query);
-    const products = await Product.find(query)
-      .populate("category", "name")
-      .sort(sort)
-      .skip(skip)
-      .limit(parseInt(limit));
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.max(1, Math.min(100, parseInt(limit, 10) || 12));
+    const skip = (pageNum - 1) * limitNum;
+
+    const [total, products] = await Promise.all([
+      Product.countDocuments(query),
+      Product.find(query)
+        .populate("category", "name")
+        .sort(sort)
+        .skip(skip)
+        .limit(limitNum),
+    ]);
 
     res.json({
       success: true,
       count: products.length,
       total,
-      totalPages: Math.ceil(total / parseInt(limit)),
-      currentPage: parseInt(page),
+      totalPages: Math.ceil(total / limitNum),
+      currentPage: pageNum,
       products,
     });
   } catch (err) {
@@ -44,7 +66,7 @@ exports.getProducts = async (req, res, next) => {
 // @GET /api/products/featured
 exports.getFeaturedProducts = async (req, res, next) => {
   try {
-    const products = await Product.find({ isActive: true })
+    const products = await Product.find({ store: req.storeId, isActive: true })
       .populate("category", "name")
       .sort("-createdAt")
       .limit(8);
@@ -57,10 +79,16 @@ exports.getFeaturedProducts = async (req, res, next) => {
 // @GET /api/products/:id
 exports.getProduct = async (req, res, next) => {
   try {
-    const product = await Product.findById(req.params.id).populate("category", "name");
-    if (!product) return res.status(404).json({ success: false, message: "Product not found" });
+    const product = await Product.findOne({
+      _id: req.params.id,
+      store: req.storeId,
+    }).populate("category", "name");
 
-    const isAdmin = req.user && ["owner", "staff"].includes(req.user.role);
+    if (!product) {
+      return res.status(404).json({ success: false, message: "Product not found" });
+    }
+
+    const isAdmin = Boolean(req.user && req.membership);
     if (!product.isActive && !isAdmin) {
       return res.status(404).json({ success: false, message: "Product not found" });
     }
@@ -71,18 +99,37 @@ exports.getProduct = async (req, res, next) => {
   }
 };
 
-// @POST /api/products  [owner/staff]
+// @POST /api/products  [staff with catalog:write]
 exports.createProduct = async (req, res, next) => {
   try {
     const data = { ...req.body };
+    delete data.store;
+
+    const categoryDoc = await Category.findOne({
+      _id: data.category,
+      store: req.storeId,
+      deletedAt: null,
+    });
+    if (!categoryDoc) {
+      return res.status(404).json({
+        success: false,
+        message: "Category not found in this pharmacy store",
+      });
+    }
+
     if (req.file) {
       data.image = req.file.path || req.file.filename;
     }
-    const product = await Product.create(data);
-    await Category.findByIdAndUpdate(product.category, { $inc: { productCount: 1 } });
+
+    const product = await Product.create({ ...data, store: req.storeId });
+    await Category.findOneAndUpdate(
+      { _id: product.category, store: req.storeId },
+      { $inc: { productCount: 1 } }
+    );
 
     if (product.stock > 0) {
       await InventoryLog.create({
+        store: req.storeId,
         product: product._id,
         userId: req.user._id,
         source: "admin_adjustment",
@@ -101,22 +148,48 @@ exports.createProduct = async (req, res, next) => {
   }
 };
 
-// @PUT /api/products/:id  [owner/staff]
+// @PUT /api/products/:id  [staff with catalog:write]
 exports.updateProduct = async (req, res, next) => {
   try {
     const data = { ...req.body };
+    delete data.store;
+
     if (req.file) {
       data.image = req.file.path || req.file.filename;
     }
 
-    const currentProduct = await Product.findById(req.params.id);
-    if (!currentProduct) return res.status(404).json({ success: false, message: "Product not found" });
+    const currentProduct = await Product.findOne({
+      _id: req.params.id,
+      store: req.storeId,
+    });
+    if (!currentProduct) {
+      return res.status(404).json({ success: false, message: "Product not found" });
+    }
+
+    if (data.category) {
+      const cat = await Category.findOne({
+        _id: data.category,
+        store: req.storeId,
+        deletedAt: null,
+      });
+      if (!cat) {
+        return res.status(404).json({
+          success: false,
+          message: "Category not found in this pharmacy store",
+        });
+      }
+    }
 
     const oldStock = currentProduct.stock;
-    const product = await Product.findByIdAndUpdate(req.params.id, data, { new: true, runValidators: true });
+    const product = await Product.findOneAndUpdate(
+      { _id: req.params.id, store: req.storeId },
+      data,
+      { new: true, runValidators: true }
+    );
 
-    if (data.stock !== undefined && data.stock !== oldStock) {
+    if (data.stock !== undefined && Number(data.stock) !== oldStock) {
       await InventoryLog.create({
+        store: req.storeId,
         product: product._id,
         userId: req.user._id,
         source: "admin_adjustment",
@@ -138,8 +211,13 @@ exports.updateProduct = async (req, res, next) => {
 // @DELETE /api/products/:id  [owner only] — Soft delete
 exports.deleteProduct = async (req, res, next) => {
   try {
-    const product = await Product.findById(req.params.id);
-    if (!product) return res.status(404).json({ success: false, message: "Product not found" });
+    const product = await Product.findOne({
+      _id: req.params.id,
+      store: req.storeId,
+    });
+    if (!product) {
+      return res.status(404).json({ success: false, message: "Product not found" });
+    }
 
     if (!product.isActive) {
       return res.json({ success: true, message: "Product is already deleted" });
@@ -149,9 +227,13 @@ exports.deleteProduct = async (req, res, next) => {
     product.deletedAt = new Date();
     await product.save();
 
-    await Category.findByIdAndUpdate(product.category, { $inc: { productCount: -1 } });
+    await Category.findOneAndUpdate(
+      { _id: product.category, store: req.storeId },
+      { $inc: { productCount: -1 } }
+    );
 
     await InventoryLog.create({
+      store: req.storeId,
       product: product._id,
       userId: req.user._id,
       source: "product_deactivated",

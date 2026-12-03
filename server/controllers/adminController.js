@@ -1,53 +1,101 @@
+const mongoose = require("mongoose");
 const Product = require("../models/Product");
-const User = require("../models/User");
 const Order = require("../models/Order");
+const CustomerAccount = require("../models/CustomerAccount");
+const StoreMembership = require("../models/StoreMembership");
+const Store = require("../models/Store");
+const { invalidateTenantCache } = require("../utils/tenantResolution");
 const logger = require("../utils/logger");
 
 // @GET /api/admin/dashboard
 exports.getDashboard = async (req, res, next) => {
   try {
-    const [totalProducts, totalUsers, totalOrders, pendingOrders] = await Promise.all([
-      Product.countDocuments(),
-      User.countDocuments({ role: "customer" }),
-      Order.countDocuments(),
-      Order.countDocuments({ status: "Pending" }),
+    const storeId =
+      req.storeId instanceof mongoose.Types.ObjectId
+        ? req.storeId
+        : new mongoose.Types.ObjectId(req.storeId.toString());
+
+    const [
+      totalProducts,
+      totalUsers,
+      totalOrders,
+      pendingOrders,
+      orders,
+      recentOrders,
+      lowStock,
+      expiringProducts,
+      monthlySales,
+      topProducts,
+    ] = await Promise.all([
+      Product.countDocuments({ store: storeId }),
+      CustomerAccount.countDocuments({ store: storeId }),
+      Order.countDocuments({ store: storeId }),
+      Order.countDocuments({ store: storeId, status: "Pending" }),
+      Order.find({ store: storeId }, "totalPrice"),
+      Order.find({ store: storeId })
+        .populate("user", "name email companyName")
+        .sort("-createdAt")
+        .limit(8),
+      Product.find({ store: storeId, stock: { $lt: 10 }, isActive: true })
+        .select("name stock")
+        .limit(10),
+      Product.find({
+        store: storeId,
+        expiryDate: { $gte: new Date(), $lte: new Date(Date.now() + 30 * 86400000) },
+        isActive: true,
+      })
+        .select("name expiryDate")
+        .sort("expiryDate")
+        .limit(10),
+      Order.aggregate([
+        {
+          $match: {
+            store: storeId,
+            createdAt: { $gte: new Date(new Date().getFullYear(), 0, 1) },
+          },
+        },
+        {
+          $group: {
+            _id: { $month: "$createdAt" },
+            total: { $sum: "$totalPrice" },
+            count: { $sum: 1 },
+          },
+        },
+        { $sort: { _id: 1 } },
+      ]),
+      Order.aggregate([
+        { $match: { store: storeId } },
+        { $unwind: "$items" },
+        {
+          $group: {
+            _id: "$items.product",
+            totalQuantity: { $sum: "$items.quantity" },
+            totalRevenue: { $sum: "$items.total" },
+          },
+        },
+        { $sort: { totalQuantity: -1 } },
+        { $limit: 5 },
+        {
+          $lookup: {
+            from: "products",
+            localField: "_id",
+            foreignField: "_id",
+            as: "product",
+          },
+        },
+        { $unwind: "$product" },
+        {
+          $project: {
+            "product.name": 1,
+            "product.image": 1,
+            totalQuantity: 1,
+            totalRevenue: 1,
+          },
+        },
+      ]),
     ]);
 
-    const orders = await Order.find({}, "totalPrice");
     const revenue = orders.reduce((a, o) => a + (o.totalPrice || 0), 0);
-
-    const recentOrders = await Order.find()
-      .populate("user", "name email companyName")
-      .sort("-createdAt")
-      .limit(8);
-
-    const lowStock = await Product.find({ stock: { $lt: 10 }, isActive: true })
-      .select("name stock")
-      .limit(10);
-
-    const expiringProducts = await Product.find({
-      expiryDate: { $gte: new Date(), $lte: new Date(Date.now() + 30 * 86400000) },
-      isActive: true,
-    })
-      .select("name expiryDate")
-      .sort("expiryDate")
-      .limit(10);
-
-    const monthlySales = await Order.aggregate([
-      { $match: { createdAt: { $gte: new Date(new Date().getFullYear(), 0, 1) } } },
-      { $group: { _id: { $month: "$createdAt" }, total: { $sum: "$totalPrice" }, count: { $sum: 1 } } },
-      { $sort: { _id: 1 } },
-    ]);
-
-    const topProducts = await Order.aggregate([
-      { $unwind: "$items" },
-      { $group: { _id: "$items.product", totalQuantity: { $sum: "$items.quantity" }, totalRevenue: { $sum: "$items.total" } } },
-      { $sort: { totalQuantity: -1 } },
-      { $limit: 5 },
-      { $lookup: { from: "products", localField: "_id", foreignField: "_id", as: "product" } },
-      { $unwind: "$product" },
-      { $project: { "product.name": 1, "product.image": 1, totalQuantity: 1, totalRevenue: 1 } },
-    ]);
 
     res.json({
       success: true,
@@ -63,24 +111,77 @@ exports.getDashboard = async (req, res, next) => {
   }
 };
 
-// @GET /api/admin/users
+// @GET /api/admin/users  — Tenant-scoped directory of CustomerAccounts and StoreMemberships
 exports.getUsers = async (req, res, next) => {
   try {
     const { role, page = 1, limit = 20 } = req.query;
-    const query = role ? { role } : {};
-    const skip = (parseInt(page) - 1) * parseInt(limit);
-    const total = await User.countDocuments(query);
-    const users = await User.find(query).select("-password").sort("-createdAt").skip(skip).limit(parseInt(limit));
-    res.json({ success: true, users, total, totalPages: Math.ceil(total / parseInt(limit)) });
+    const storeId = req.storeId;
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.max(1, Math.min(100, parseInt(limit, 10) || 20));
+
+    const combined = [];
+
+    if (!role || ["owner", "admin", "manager", "staff"].includes(role)) {
+      const memQuery = { store: storeId };
+      if (role) memQuery.role = role;
+      const memberships = await StoreMembership.find(memQuery)
+        .populate("user", "name email phone companyName isActive createdAt")
+        .sort("-createdAt");
+
+      memberships.forEach((m) => {
+        if (!m.user) return;
+        combined.push({
+          _id: m._id,
+          userId: m.user._id,
+          accountType: "staff",
+          name: m.user.name,
+          email: m.user.email,
+          phone: m.user.phone || "",
+          companyName: m.user.companyName || "",
+          role: m.role,
+          isActive: m.status === "active" && m.user.isActive !== false,
+          createdAt: m.createdAt,
+        });
+      });
+    }
+
+    if (!role || role === "customer") {
+      const customers = await CustomerAccount.find({ store: storeId }).sort("-createdAt");
+      customers.forEach((c) => {
+        combined.push({
+          _id: c._id,
+          accountType: "customer",
+          name: c.name,
+          email: c.email,
+          phone: c.phone || "",
+          companyName: c.companyName || "",
+          role: "customer",
+          isActive: c.isActive,
+          createdAt: c.createdAt,
+        });
+      });
+    }
+
+    combined.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    const total = combined.length;
+    const start = (pageNum - 1) * limitNum;
+    const users = combined.slice(start, start + limitNum);
+
+    res.json({
+      success: true,
+      users,
+      total,
+      totalPages: Math.ceil(total / limitNum),
+    });
   } catch (err) {
     next(err);
   }
 };
 
-// @PUT /api/admin/users/:id/role
+// @PUT /api/admin/users/:id/role  [owner only — updates StoreMembership within req.storeId]
 exports.updateUserRole = async (req, res, next) => {
   try {
-    const allowedRoles = ["owner", "staff", "customer"];
+    const allowedRoles = ["owner", "admin", "manager", "staff"];
     if (!allowedRoles.includes(req.body.role)) {
       return res.status(422).json({
         success: false,
@@ -88,47 +189,104 @@ exports.updateUserRole = async (req, res, next) => {
       });
     }
 
-    const user = await User.findByIdAndUpdate(
-      req.params.id,
-      { role: req.body.role, $inc: { tokenVersion: 1 } },
-      { new: true, runValidators: true }
-    );
-    if (!user) return res.status(404).json({ success: false, message: "User not found" });
+    const membership = await StoreMembership.findOne({
+      store: req.storeId,
+      $or: [{ _id: req.params.id }, { user: req.params.id }],
+    });
 
-    logger.info("Admin updated user role", {
-      targetUserId: user._id,
-      newRole: user.role,
+    if (!membership) {
+      return res.status(404).json({ success: false, message: "Staff membership not found in this pharmacy" });
+    }
+
+    if (membership.role === "owner" && req.body.role !== "owner") {
+      const activeOwners = await StoreMembership.countDocuments({
+        store: req.storeId,
+        role: "owner",
+        status: "active",
+      });
+      if (activeOwners <= 1) {
+        return res.status(400).json({
+          success: false,
+          message: "Cannot demote the last active store owner",
+        });
+      }
+    }
+
+    const previousRole = membership.role;
+    membership.role = req.body.role;
+    if (previousRole !== req.body.role && req.body.role !== "owner") {
+      membership.permissions = [];
+    }
+    await membership.save();
+
+    logger.info("Store owner updated staff membership role", {
+      storeId: req.storeId,
+      membershipId: membership._id,
+      newRole: membership.role,
       adminId: req.user._id,
       requestId: req.id,
     });
 
-    res.json({ success: true, user });
+    res.json({ success: true, user: membership });
   } catch (err) {
     next(err);
   }
 };
 
-// @PUT /api/admin/users/:id/toggle
+// @PUT /api/admin/users/:id/toggle  [owner only — toggles CustomerAccount or StoreMembership within req.storeId]
 exports.toggleUserStatus = async (req, res, next) => {
   try {
-    const user = await User.findById(req.params.id);
-    if (!user) return res.status(404).json({ success: false, message: "User not found" });
+    const customer = await CustomerAccount.findOne({
+      _id: req.params.id,
+      store: req.storeId,
+    });
 
-    user.isActive = !user.isActive;
-    // Invalidate sessions when deactivating
-    if (!user.isActive) {
-      user.tokenVersion = (user.tokenVersion || 0) + 1;
+    if (customer) {
+      customer.isActive = !customer.isActive;
+      if (!customer.isActive) {
+        customer.tokenVersion = (customer.tokenVersion || 0) + 1;
+      }
+      await customer.save();
+
+      logger.info("Store owner toggled customer account status", {
+        storeId: req.storeId,
+        customerId: customer._id,
+        isActive: customer.isActive,
+        adminId: req.user._id,
+        requestId: req.id,
+      });
+
+      return res.json({ success: true, user: customer });
     }
-    await user.save();
 
-    logger.info("Admin toggled user status", {
-      targetUserId: user._id,
-      isActive: user.isActive,
+    const membership = await StoreMembership.findOne({
+      store: req.storeId,
+      $or: [{ _id: req.params.id }, { user: req.params.id }],
+    });
+
+    if (!membership) {
+      return res.status(404).json({ success: false, message: "Account not found in this pharmacy" });
+    }
+
+    if (membership.user.toString() === req.user._id.toString()) {
+      return res.status(400).json({
+        success: false,
+        message: "You cannot deactivate your own active store membership",
+      });
+    }
+
+    membership.status = membership.status === "active" ? "suspended" : "active";
+    await membership.save();
+
+    logger.info("Store owner toggled staff membership status", {
+      storeId: req.storeId,
+      membershipId: membership._id,
+      status: membership.status,
       adminId: req.user._id,
       requestId: req.id,
     });
 
-    res.json({ success: true, user });
+    return res.json({ success: true, user: membership });
   } catch (err) {
     next(err);
   }
@@ -138,11 +296,133 @@ exports.toggleUserStatus = async (req, res, next) => {
 exports.getSalesReport = async (req, res, next) => {
   try {
     const { startDate, endDate } = req.query;
-    const query = {};
-    if (startDate && endDate) query.createdAt = { $gte: new Date(startDate), $lte: new Date(endDate) };
-    const orders = await Order.find(query).populate("user", "name companyName").sort("-createdAt");
-    const totalRevenue = orders.reduce((a, o) => a + o.totalPrice, 0);
+    const query = { store: req.storeId };
+    if (startDate && endDate) {
+      query.createdAt = { $gte: new Date(startDate), $lte: new Date(endDate) };
+    }
+    const orders = await Order.find(query)
+      .populate("user", "name companyName")
+      .sort("-createdAt");
+    const totalRevenue = orders.reduce((a, o) => a + (o.totalPrice || 0), 0);
     res.json({ success: true, orders, totalRevenue, totalOrders: orders.length });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// @GET /api/admin/settings  — Retrieve resolved pharmacy store settings & branding
+exports.getStoreSettings = async (req, res, next) => {
+  try {
+    const store = await Store.findById(req.storeId);
+    if (!store) {
+      return res.status(404).json({ success: false, message: "Store not found" });
+    }
+
+    res.json({
+      success: true,
+      store: {
+        _id: store._id,
+        name: store.name,
+        slug: store.slug,
+        status: store.status,
+        legalBusinessName: store.legalBusinessName || "",
+        drugLicenseNumber: store.drugLicenseNumber || "",
+        gstin: store.gstin || "",
+        contact: store.contact || {},
+        address: store.address || {},
+        branding: store.branding || {},
+        settings: store.settings || {},
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// @PUT /api/admin/settings  — Update pharmacy branding, contact & operational settings (settings:manage)
+exports.updateStoreSettings = async (req, res, next) => {
+  try {
+    const store = await Store.findById(req.storeId);
+    if (!store) {
+      return res.status(404).json({ success: false, message: "Store not found" });
+    }
+
+    const { name, legalBusinessName, gstin, contact, address, branding, settings } = req.body;
+
+    if (typeof name === "string" && name.trim()) {
+      store.name = name.trim();
+    }
+    if (legalBusinessName !== undefined) {
+      store.legalBusinessName = typeof legalBusinessName === "string" ? legalBusinessName.trim() : "";
+    }
+    if (gstin !== undefined) {
+      store.gstin = typeof gstin === "string" ? gstin.trim().toUpperCase() : "";
+    }
+    if (contact && typeof contact === "object") {
+      store.contact = {
+        email: contact.email !== undefined ? String(contact.email).trim().toLowerCase() : store.contact?.email,
+        phone: contact.phone !== undefined ? String(contact.phone).trim() : store.contact?.phone,
+      };
+    }
+    if (address && typeof address === "object") {
+      store.address = {
+        street: address.street !== undefined ? String(address.street).trim() : store.address?.street,
+        city: address.city !== undefined ? String(address.city).trim() : store.address?.city,
+        state: address.state !== undefined ? String(address.state).trim() : store.address?.state,
+        zipCode: address.zipCode !== undefined ? String(address.zipCode).trim() : store.address?.zipCode,
+        country: address.country !== undefined ? String(address.country).trim() : store.address?.country || "India",
+      };
+    }
+    if (branding && typeof branding === "object") {
+      const currentBranding = store.branding ? (store.branding.toObject ? store.branding.toObject() : store.branding) : {};
+      store.branding = {
+        logo: branding.logo !== undefined ? String(branding.logo).trim() : currentBranding.logo,
+        favicon: branding.favicon !== undefined ? String(branding.favicon).trim() : currentBranding.favicon,
+        primaryColor: branding.primaryColor !== undefined ? String(branding.primaryColor).trim() : currentBranding.primaryColor,
+        secondaryColor: branding.secondaryColor !== undefined ? String(branding.secondaryColor).trim() : currentBranding.secondaryColor,
+        tagline: branding.tagline !== undefined ? String(branding.tagline).trim() : currentBranding.tagline,
+      };
+    }
+    if (settings && typeof settings === "object") {
+      const currentSettings = store.settings ? (store.settings.toObject ? store.settings.toObject() : store.settings) : {};
+      store.settings = {
+        currency: settings.currency !== undefined ? String(settings.currency).trim() : currentSettings.currency,
+        minOrderAmount: settings.minOrderAmount !== undefined ? Number(settings.minOrderAmount) : currentSettings.minOrderAmount,
+        orderNumberPrefix: settings.orderNumberPrefix !== undefined ? String(settings.orderNumberPrefix).trim().toUpperCase() : currentSettings.orderNumberPrefix,
+      };
+    }
+
+    await store.save();
+
+    invalidateTenantCache(store._id);
+    invalidateTenantCache(store.slug);
+    if (store.customDomain?.domain) {
+      invalidateTenantCache(store.customDomain.domain);
+    }
+
+    logger.info("Store settings updated by pharmacy owner/staff", {
+      storeId: store._id,
+      slug: store.slug,
+      actorId: req.user._id,
+      requestId: req.id,
+    });
+
+    res.json({
+      success: true,
+      store: {
+        _id: store._id,
+        name: store.name,
+        slug: store.slug,
+        status: store.status,
+        legalBusinessName: store.legalBusinessName || "",
+        drugLicenseNumber: store.drugLicenseNumber || "",
+        gstin: store.gstin || "",
+        contact: store.contact || {},
+        address: store.address || {},
+        branding: store.branding || {},
+        settings: store.settings || {},
+      },
+    });
   } catch (err) {
     next(err);
   }

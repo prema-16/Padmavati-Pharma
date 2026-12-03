@@ -230,16 +230,15 @@ describe("Phase 2 Stage 2.3 — Authentication & Authorization Middleware Unit T
       expect(req.customer._id.toString()).toBe(customerA._id.toString());
     });
 
-    describe("Padmavati Tenant #1 Legacy Token Transition (Decision 1)", () => {
+    describe("Stage 2.7 Clean Platform: Legacy Token Transition Disabled", () => {
       let legacyCustomerUser;
-      let migratedCustomerAccount;
 
       beforeEach(async () => {
         process.env.FEATURE_LEGACY_AUTH_FALLBACK = "true";
-        delete process.env.LEGACY_TRANSITION_DEADLINE;
+        process.env.LEGACY_TRANSITION_DEADLINE = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
 
         legacyCustomerUser = await User.create({
-          name: "Legacy Padmavati Customer",
+          name: "Legacy Customer",
           email: "legacy@padmavati.com",
           password: "Password123!",
           role: "customer",
@@ -247,8 +246,8 @@ describe("Phase 2 Stage 2.3 — Authentication & Authorization Middleware Unit T
           tokenVersion: 0,
         });
 
-        migratedCustomerAccount = await CustomerAccount.create({
-          _id: legacyCustomerUser._id, // Exact ObjectId preserved
+        await CustomerAccount.create({
+          _id: legacyCustomerUser._id,
           store: padmavatiStore._id,
           name: legacyCustomerUser.name,
           email: legacyCustomerUser.email,
@@ -263,34 +262,7 @@ describe("Phase 2 Stage 2.3 — Authentication & Authorization Middleware Unit T
         delete process.env.LEGACY_TRANSITION_DEADLINE;
       });
 
-      it("should accept legacy customer token on Padmavati Tenant #1 and set migration header when deadline is valid", async () => {
-        // Configure valid future deadline
-        process.env.LEGACY_TRANSITION_DEADLINE = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
-
-        // Legacy token lacks type: "customer" and storeId
-        const legacyToken = jwt.sign(
-          { id: legacyCustomerUser._id, role: "customer", tokenVersion: 0 },
-          process.env.JWT_SECRET
-        );
-
-        const req = {
-          store: padmavatiStore,
-          storeId: padmavatiStore._id,
-          headers: { authorization: `Bearer ${legacyToken}` },
-        };
-        const res = mockRes();
-        const next = jest.fn();
-
-        await protectCustomer(req, res, next);
-        expect(next).toHaveBeenCalled();
-        expect(res.setHeader).toHaveBeenCalledWith("X-Session-Migration-Required", "true");
-        expect(req.customer).toBeDefined();
-        expect(req.isLegacyToken).toBe(true);
-      });
-
-      it("should FAIL CLOSED with 401 LEGACY_SESSION_EXPIRED if LEGACY_TRANSITION_DEADLINE is missing", async () => {
-        delete process.env.LEGACY_TRANSITION_DEADLINE;
-
+      it("should FAIL CLOSED with 401 INVALID_TOKEN_TYPE for legacy User token even on isTenantOne store with fallback env flags", async () => {
         const legacyToken = jwt.sign(
           { id: legacyCustomerUser._id, role: "customer", tokenVersion: 0 },
           process.env.JWT_SECRET
@@ -306,84 +278,18 @@ describe("Phase 2 Stage 2.3 — Authentication & Authorization Middleware Unit T
 
         await protectCustomer(req, res, next);
         expect(res.status).toHaveBeenCalledWith(401);
-        expect(res.data.code).toBe("LEGACY_SESSION_EXPIRED");
+        expect(res.data.code).toBe("INVALID_TOKEN_TYPE");
         expect(next).not.toHaveBeenCalled();
       });
 
-      it("should FAIL CLOSED with 401 LEGACY_SESSION_EXPIRED if LEGACY_TRANSITION_DEADLINE is empty", async () => {
-        process.env.LEGACY_TRANSITION_DEADLINE = "   ";
-
+      it("should FAIL CLOSED on non-Padmavati store with 401 INVALID_TOKEN_TYPE", async () => {
         const legacyToken = jwt.sign(
           { id: legacyCustomerUser._id, role: "customer", tokenVersion: 0 },
           process.env.JWT_SECRET
         );
 
         const req = {
-          store: padmavatiStore,
-          storeId: padmavatiStore._id,
-          headers: { authorization: `Bearer ${legacyToken}` },
-        };
-        const res = mockRes();
-        const next = jest.fn();
-
-        await protectCustomer(req, res, next);
-        expect(res.status).toHaveBeenCalledWith(401);
-        expect(res.data.code).toBe("LEGACY_SESSION_EXPIRED");
-        expect(next).not.toHaveBeenCalled();
-      });
-
-      it("should FAIL CLOSED with 401 LEGACY_SESSION_EXPIRED if LEGACY_TRANSITION_DEADLINE is malformed", async () => {
-        process.env.LEGACY_TRANSITION_DEADLINE = "not-a-valid-utc-date";
-
-        const legacyToken = jwt.sign(
-          { id: legacyCustomerUser._id, role: "customer", tokenVersion: 0 },
-          process.env.JWT_SECRET
-        );
-
-        const req = {
-          store: padmavatiStore,
-          storeId: padmavatiStore._id,
-          headers: { authorization: `Bearer ${legacyToken}` },
-        };
-        const res = mockRes();
-        const next = jest.fn();
-
-        await protectCustomer(req, res, next);
-        expect(res.status).toHaveBeenCalledWith(401);
-        expect(res.data.code).toBe("LEGACY_SESSION_EXPIRED");
-        expect(next).not.toHaveBeenCalled();
-      });
-
-      it("should accept token at boundary time before deadline expires", async () => {
-        // Set deadline to 1 hour in the future
-        process.env.LEGACY_TRANSITION_DEADLINE = new Date(Date.now() + 3600000).toISOString();
-
-        const legacyToken = jwt.sign(
-          { id: legacyCustomerUser._id, role: "customer", tokenVersion: 0 },
-          process.env.JWT_SECRET
-        );
-
-        const req = {
-          store: padmavatiStore,
-          storeId: padmavatiStore._id,
-          headers: { authorization: `Bearer ${legacyToken}` },
-        };
-        const res = mockRes();
-        const next = jest.fn();
-
-        await protectCustomer(req, res, next);
-        expect(next).toHaveBeenCalled();
-        expect(res.setHeader).toHaveBeenCalledWith("X-Session-Migration-Required", "true");
-      });
-
-      it("should strictly REJECT legacy token on non-Padmavati store", async () => {
-        const legacyToken = jwt.sign(
-          { id: legacyCustomerUser._id, role: "customer", tokenVersion: 0 },
-          process.env.JWT_SECRET
-        );
-
-        const req = {
-          store: storeA, // Not Tenant One
+          store: storeA,
           storeId: storeA._id,
           headers: { authorization: `Bearer ${legacyToken}` },
         };
@@ -396,7 +302,7 @@ describe("Phase 2 Stage 2.3 — Authentication & Authorization Middleware Unit T
         expect(next).not.toHaveBeenCalled();
       });
 
-      it("should strictly REJECT legacy token if role is owner or staff", async () => {
+      it("should FAIL CLOSED for legacy staff role token on customer endpoint", async () => {
         const legacyStaffToken = jwt.sign(
           { id: staffUser._id, role: "staff", tokenVersion: 0 },
           process.env.JWT_SECRET
@@ -413,29 +319,6 @@ describe("Phase 2 Stage 2.3 — Authentication & Authorization Middleware Unit T
         await protectCustomer(req, res, next);
         expect(res.status).toHaveBeenCalledWith(401);
         expect(res.data.code).toBe("INVALID_TOKEN_TYPE");
-        expect(next).not.toHaveBeenCalled();
-      });
-
-      it("should strictly REJECT legacy token after transition deadline has expired", async () => {
-        // Set deadline to yesterday
-        process.env.LEGACY_TRANSITION_DEADLINE = new Date(Date.now() - 86400000).toISOString();
-
-        const legacyToken = jwt.sign(
-          { id: legacyCustomerUser._id, role: "customer", tokenVersion: 0 },
-          process.env.JWT_SECRET
-        );
-
-        const req = {
-          store: padmavatiStore,
-          storeId: padmavatiStore._id,
-          headers: { authorization: `Bearer ${legacyToken}` },
-        };
-        const res = mockRes();
-        const next = jest.fn();
-
-        await protectCustomer(req, res, next);
-        expect(res.status).toHaveBeenCalledWith(401);
-        expect(res.data.code).toBe("LEGACY_SESSION_EXPIRED");
         expect(next).not.toHaveBeenCalled();
       });
     });
@@ -554,7 +437,7 @@ describe("Phase 2 Stage 2.3 — Authentication & Authorization Middleware Unit T
 
   describe("requirePermission Middleware", () => {
     it("should allow pharmacy owner implicit access to all operations", () => {
-      const req = { membership: { role: "owner", permissions: [] } };
+      const req = { membership: { role: "owner", status: "active", permissions: [] } };
       const res = mockRes();
       const next = jest.fn();
 
@@ -564,7 +447,7 @@ describe("Phase 2 Stage 2.3 — Authentication & Authorization Middleware Unit T
 
     it("should allow staff with explicitly assigned permission", () => {
       const req = {
-        membership: { role: "staff", permissions: ["orders:manage"] },
+        membership: { role: "staff", status: "active", permissions: ["orders:manage"] },
       };
       const res = mockRes();
       const next = jest.fn();
@@ -574,7 +457,7 @@ describe("Phase 2 Stage 2.3 — Authentication & Authorization Middleware Unit T
     });
 
     it("should allow admin role with default admin permissions", () => {
-      const req = { membership: { role: "admin", permissions: [] } };
+      const req = { membership: { role: "admin", status: "active", permissions: [] } };
       const res = mockRes();
       const next = jest.fn();
 
@@ -584,12 +467,38 @@ describe("Phase 2 Stage 2.3 — Authentication & Authorization Middleware Unit T
 
     it("should return 403 INSUFFICIENT_PERMISSIONS when staff lacks permission", () => {
       const req = {
-        membership: { role: "staff", permissions: ["orders:read"] },
+        membership: { role: "staff", status: "active", permissions: ["orders:read"] },
       };
       const res = mockRes();
       const next = jest.fn();
 
       requirePermission("catalog:write")(req, res, next);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.data.code).toBe("INSUFFICIENT_PERMISSIONS");
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it("should fail closed (403 INSUFFICIENT_PERMISSIONS) when membership status is missing even for owner", () => {
+      const req = {
+        membership: { role: "owner", permissions: ["orders:manage"] },
+      };
+      const res = mockRes();
+      const next = jest.fn();
+
+      requirePermission("orders:manage")(req, res, next);
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.data.code).toBe("INSUFFICIENT_PERMISSIONS");
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it("should fail closed (403 INSUFFICIENT_PERMISSIONS) when membership status is suspended even for owner", () => {
+      const req = {
+        membership: { role: "owner", status: "suspended", permissions: ["orders:manage"] },
+      };
+      const res = mockRes();
+      const next = jest.fn();
+
+      requirePermission("orders:manage")(req, res, next);
       expect(res.status).toHaveBeenCalledWith(403);
       expect(res.data.code).toBe("INSUFFICIENT_PERMISSIONS");
       expect(next).not.toHaveBeenCalled();

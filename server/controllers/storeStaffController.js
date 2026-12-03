@@ -2,6 +2,7 @@ const StoreMembership = require("../models/StoreMembership");
 const User = require("../models/User");
 const crypto = require("crypto");
 const logger = require("../utils/logger");
+const { hasMembershipPermission } = require("../middleware/auth");
 
 // @GET /api/store-admin/staff
 exports.getStaffMembers = async (req, res, next) => {
@@ -25,7 +26,7 @@ exports.getStaffMembers = async (req, res, next) => {
 exports.inviteStaffMember = async (req, res, next) => {
   try {
     const { email, name, role = "staff", permissions = [] } = req.body;
-    if (!email || !name) {
+    if (typeof email !== "string" || typeof name !== "string" || !email.trim() || !name.trim()) {
       return res.status(400).json({
         success: false,
         message: "Please provide staff member name and email",
@@ -53,11 +54,39 @@ exports.inviteStaffMember = async (req, res, next) => {
       });
     }
 
+    if (permissions !== undefined && !Array.isArray(permissions)) {
+      return res.status(400).json({
+        success: false,
+        message: "Permissions must be an array",
+        code: "INVALID_PERMISSIONS",
+      });
+    }
+
+    const sanitizedPermissions = Array.isArray(permissions)
+      ? permissions.filter((p) => StoreMembership.ALLOWED_PERMISSIONS.includes(p))
+      : [];
+
+    if (!isCallerOwner && sanitizedPermissions.some((p) => !hasMembershipPermission(req.membership, p))) {
+      return res.status(403).json({
+        success: false,
+        message: "You cannot grant permissions you do not possess",
+        code: "FORBIDDEN",
+      });
+    }
+
     const normalizedEmail = email.trim().toLowerCase().normalize("NFKC");
 
     // Locate or create user account
     let user = await User.findOne({ email: normalizedEmail });
-    if (!user) {
+    if (user) {
+      if (user.isSuperAdmin || !user.isActive || user.role === "customer") {
+        return res.status(409).json({
+          success: false,
+          message: "This account is not eligible to be added as pharmacy staff.",
+          code: "USER_INELIGIBLE",
+        });
+      }
+    } else {
       const provisionalPassword = crypto.randomBytes(16).toString("hex");
       user = await User.create({
         name: name.trim(),
@@ -86,7 +115,7 @@ exports.inviteStaffMember = async (req, res, next) => {
       store: req.storeId,
       user: user._id,
       role,
-      permissions,
+      permissions: sanitizedPermissions,
       status: "active",
       invitedBy: req.user._id,
     });
@@ -128,11 +157,11 @@ exports.updateStaffRole = async (req, res, next) => {
     const isSelf = membership.user.toString() === req.user._id.toString();
     const isCallerOwner = req.membership && req.membership.role === "owner";
 
-    // 1. Prevent self-role modification by non-owners (admins/staff cannot self-promote)
-    if (isSelf && !isCallerOwner && role && role !== req.membership.role) {
+    // 1. Prevent self-role or self-permission modification by non-owners (admins/staff cannot self-promote)
+    if (isSelf && !isCallerOwner && ((role && role !== req.membership.role) || permissions !== undefined)) {
       return res.status(403).json({
         success: false,
-        message: "Users cannot modify their own role. Role changes must be performed by a pharmacy owner.",
+        message: "Users cannot modify their own role or permissions. Changes must be performed by a pharmacy owner.",
         code: "SELF_ROLE_CHANGE_FORBIDDEN",
       });
     }
@@ -164,6 +193,28 @@ exports.updateStaffRole = async (req, res, next) => {
       }
     }
 
+    if (permissions !== undefined) {
+      if (!Array.isArray(permissions)) {
+        return res.status(400).json({
+          success: false,
+          message: "Permissions must be an array",
+          code: "INVALID_PERMISSIONS",
+        });
+      }
+      const requestedPermissions = permissions.filter((p) =>
+        StoreMembership.ALLOWED_PERMISSIONS.includes(p)
+      );
+      if (!isCallerOwner && requestedPermissions.some((p) => !hasMembershipPermission(req.membership, p))) {
+        return res.status(403).json({
+          success: false,
+          message: "You cannot grant permissions you do not possess",
+          code: "FORBIDDEN",
+        });
+      }
+      membership.permissions = requestedPermissions;
+    }
+
+    const previousRole = membership.role;
     if (role) {
       const validRoles = ["owner", "admin", "manager", "staff"];
       if (!validRoles.includes(role)) {
@@ -174,10 +225,9 @@ exports.updateStaffRole = async (req, res, next) => {
         });
       }
       membership.role = role;
-    }
-
-    if (permissions && Array.isArray(permissions)) {
-      membership.permissions = permissions;
+      if (permissions === undefined && previousRole !== role && role !== "owner") {
+        membership.permissions = [];
+      }
     }
 
     await membership.save();

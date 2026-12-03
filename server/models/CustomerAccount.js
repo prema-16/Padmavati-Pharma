@@ -52,8 +52,16 @@ const customerAccountSchema = new mongoose.Schema(
     addresses: [addressSchema],
     isActive: { type: Boolean, default: true },
     isEmailVerified: { type: Boolean, default: false },
+    resetPasswordToken: { type: String, select: false },
+    resetPasswordExpire: { type: Date, select: false },
     tokenVersion: { type: Number, default: 0 },
     lastLogin: { type: Date },
+    // @deprecated Stage 2.7 Clean Platform: JIT legacy bridging disabled; field & partial index preserved for schema safety.
+    legacyUserId: {
+      type: String,
+      trim: true,
+      set: (v) => (typeof v === "string" && v.trim() === "" ? undefined : v),
+    },
   },
   { timestamps: true }
 );
@@ -62,14 +70,31 @@ const customerAccountSchema = new mongoose.Schema(
 customerAccountSchema.index({ store: 1, email: 1 }, { unique: true });
 customerAccountSchema.index({ store: 1, isActive: 1 });
 customerAccountSchema.index({ store: 1, createdAt: -1 });
+customerAccountSchema.index(
+  { store: 1, legacyUserId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { legacyUserId: { $type: "string" } },
+    name: "store_1_legacyUserId_1_partial",
+  }
+);
 
 // Hash password before save
+const BCRYPT_HASH_RE = /^\$2[aby]\$\d{2}\$.{53}$/;
+
 customerAccountSchema.pre("save", async function () {
   // Normalize email (NFKC + trim + lowercase)
   if (this.email) {
     this.email = this.email.trim().toLowerCase().normalize("NFKC");
   }
   if (!this.isModified("password")) return;
+  if (
+    this.$locals &&
+    this.$locals.preservePrehashedPassword === true &&
+    BCRYPT_HASH_RE.test(this.password)
+  ) {
+    return;
+  }
   this.password = await bcrypt.hash(this.password, 12);
 });
 

@@ -71,7 +71,7 @@ exports.authorize = (...roles) => {
  *
  * Verifies JWT signature, expiry, type: "customer", store binding,
  * active status in CustomerAccount, and tokenVersion revocation.
- * Handles the approved Padmavati Tenant #1 14-day transition window.
+ * Legacy JIT and Tenant #1 token fallbacks are disabled under Stage 2.7 clean-tenant policy.
  */
 exports.protectCustomer = async (req, res, next) => {
   if (!req.store || !req.storeId) {
@@ -106,174 +106,16 @@ exports.protectCustomer = async (req, res, next) => {
     });
   }
 
-  // Handle Dual-Acceptance Transition for Padmavati Tenant #1
-  if (decoded.type !== "customer") {
-    const isFallbackEnabled = process.env.FEATURE_LEGACY_AUTH_FALLBACK === "true";
-    const isTenantOne = Boolean(req.store && req.store.isTenantOne);
-    const isLegacyCustomerRole = decoded.role === "customer" && !decoded.type;
-
-    if (isFallbackEnabled && isTenantOne && isLegacyCustomerRole) {
-      // 1. Mandatory condition: Never accept legacy tokens with role owner/staff/admin
-      if (decoded.role !== "customer") {
-        return res.status(401).json({
-          success: false,
-          message: "Legacy tokens for staff or admin roles are strictly prohibited.",
-          code: "LEGACY_ROLE_FORBIDDEN",
-        });
-      }
-
-      // 2. Mandatory condition: Fixed 14-day expiry check (fails closed on missing, malformed, or expired deadline)
-      const rawDeadline = process.env.LEGACY_TRANSITION_DEADLINE;
-      if (!rawDeadline || typeof rawDeadline !== "string" || !rawDeadline.trim()) {
-        logger.warn("Legacy Padmavati token rejected: transition deadline not configured", {
-          requestId: req.id,
-          storeId: req.storeId,
-        });
-        return res.status(401).json({
-          success: false,
-          message: "Legacy session format expired. Transition deadline not configured.",
-          code: "LEGACY_SESSION_EXPIRED",
-        });
-      }
-
-      const deadline = new Date(rawDeadline.trim()).getTime();
-      if (!Number.isFinite(deadline) || Number.isNaN(deadline)) {
-        logger.warn("Legacy Padmavati token rejected: malformed transition deadline", {
-          rawDeadline,
-          requestId: req.id,
-          storeId: req.storeId,
-        });
-        return res.status(401).json({
-          success: false,
-          message: "Legacy session format expired. Invalid transition deadline.",
-          code: "LEGACY_SESSION_EXPIRED",
-        });
-      }
-
-      if (Date.now() > deadline) {
-        return res.status(401).json({
-          success: false,
-          message: "Legacy session format expired. Please log in again.",
-          code: "LEGACY_SESSION_EXPIRED",
-        });
-      }
-
-      // 3. Mandatory condition: Verify identity maps to active CustomerAccount
-      const customer = await CustomerAccount.findOne({
-        _id: decoded.id,
-        store: req.storeId,
-      });
-
-      if (!customer) {
-        return res.status(401).json({
-          success: false,
-          message: "Customer account not found.",
-          code: "ACCOUNT_NOT_FOUND",
-        });
-      }
-
-      if (!customer.isActive) {
-        return res.status(401).json({
-          success: false,
-          message: "Customer account deactivated.",
-          code: "ACCOUNT_DEACTIVATED",
-        });
-      }
-
-      // 4. Validate tokenVersion against User record
-      const legacyUser = await User.findById(decoded.id).select("tokenVersion isActive");
-      if (legacyUser) {
-        if (!legacyUser.isActive) {
-          return res.status(401).json({
-            success: false,
-            message: "Account deactivated.",
-            code: "ACCOUNT_DEACTIVATED",
-          });
-        }
-        const currentVersion = legacyUser.tokenVersion || 0;
-        if (decoded.tokenVersion !== undefined && decoded.tokenVersion !== currentVersion) {
-          return res.status(401).json({
-            success: false,
-            message: "Session revoked. Please log in again.",
-            code: "SESSION_REVOKED",
-          });
-        }
-        if (decoded.tokenVersion === undefined && currentVersion > 0) {
-          return res.status(401).json({
-            success: false,
-            message: "Session revoked. Please log in again.",
-            code: "SESSION_REVOKED",
-          });
-        }
-      }
-
-      logger.warn("Legacy Padmavati customer token processed during transition window", {
-        customerId: customer._id,
-        storeId: req.storeId,
-        requestId: req.id,
-      });
-
-      res.setHeader("X-Session-Migration-Required", "true");
-      req.customer = customer;
-      req.isLegacyToken = true;
-      return next();
-    }
-
-    return res.status(401).json({
+  const result = await authenticateCustomerForStore(decoded, req);
+  if (result.error) {
+    return res.status(result.error.status).json({
       success: false,
-      message: "Invalid token type for customer endpoint.",
-      code: "INVALID_TOKEN_TYPE",
+      message: result.error.message,
+      code: result.error.code,
     });
   }
 
-  // Standard Multi-Tenant Customer Flow
-  if (!decoded.storeId || decoded.storeId.toString() !== req.storeId.toString()) {
-    return res.status(401).json({
-      success: false,
-      message: "Session is not valid for this pharmacy.",
-      code: "TENANT_TOKEN_MISMATCH",
-    });
-  }
-
-  const customer = await CustomerAccount.findOne({
-    _id: decoded.id,
-    store: req.storeId,
-  });
-
-  if (!customer) {
-    return res.status(401).json({
-      success: false,
-      message: "Customer account not found.",
-      code: "ACCOUNT_NOT_FOUND",
-    });
-  }
-
-  if (!customer.isActive) {
-    return res.status(401).json({
-      success: false,
-      message: "Customer account deactivated.",
-      code: "ACCOUNT_DEACTIVATED",
-    });
-  }
-
-  const currentVersion = customer.tokenVersion || 0;
-  if (decoded.tokenVersion === undefined) {
-    if (currentVersion > 0) {
-      return res.status(401).json({
-        success: false,
-        message: "Session revoked. Please log in again.",
-        code: "SESSION_REVOKED",
-      });
-    }
-  } else if (decoded.tokenVersion !== currentVersion) {
-    return res.status(401).json({
-      success: false,
-      message: "Session revoked. Please log in again.",
-      code: "SESSION_REVOKED",
-    });
-  }
-
-  req.customer = customer;
+  req.customer = result.customer;
   return next();
 };
 
@@ -392,6 +234,38 @@ exports.protectStaff = async (req, res, next) => {
   return next();
 };
 
+function hasMembershipPermission(membership, requiredPermission) {
+  if (!membership || membership.status !== "active") return false;
+  if (membership.role === "owner") return true;
+
+  const perms = membership.permissions || [];
+  if (perms.includes(requiredPermission)) return true;
+
+  const adminDefaults = [
+    "catalog:read",
+    "catalog:write",
+    "orders:read",
+    "orders:manage",
+    "inventory:read",
+    "inventory:adjust",
+    "reports:view",
+  ];
+  if (membership.role === "admin" && adminDefaults.includes(requiredPermission)) return true;
+
+  const managerDefaults = [
+    "catalog:read",
+    "catalog:write",
+    "orders:read",
+    "orders:manage",
+    "inventory:read",
+  ];
+  if (membership.role === "manager" && managerDefaults.includes(requiredPermission)) return true;
+
+  return false;
+}
+
+exports.hasMembershipPermission = hasMembershipPermission;
+
 /**
  * Validate Granular Staff Permission
  *
@@ -408,38 +282,7 @@ exports.requirePermission = (requiredPermission) => {
       });
     }
 
-    // Store owner has implicit full permissions within their own store
-    if (req.membership.role === "owner") {
-      return next();
-    }
-
-    const perms = req.membership.permissions || [];
-    if (perms.includes(requiredPermission)) {
-      return next();
-    }
-
-    // Role-based defaults
-    const adminDefaults = [
-      "catalog:read",
-      "catalog:write",
-      "orders:read",
-      "orders:manage",
-      "inventory:read",
-      "inventory:adjust",
-      "reports:view",
-    ];
-    if (req.membership.role === "admin" && adminDefaults.includes(requiredPermission)) {
-      return next();
-    }
-
-    const managerDefaults = [
-      "catalog:read",
-      "catalog:write",
-      "orders:read",
-      "orders:manage",
-      "inventory:read",
-    ];
-    if (req.membership.role === "manager" && managerDefaults.includes(requiredPermission)) {
+    if (hasMembershipPermission(req.membership, requiredPermission)) {
       return next();
     }
 
@@ -500,7 +343,7 @@ exports.protectSuperAdmin = async (req, res, next) => {
   }
 
   const currentVersion = user.tokenVersion || 0;
-  if (decoded.tokenVersion !== undefined && decoded.tokenVersion !== currentVersion) {
+  if (decoded.tokenVersion === undefined ? currentVersion > 0 : decoded.tokenVersion !== currentVersion) {
     return res.status(401).json({
       success: false,
       message: "Session revoked. Please log in again.",
@@ -509,5 +352,174 @@ exports.protectSuperAdmin = async (req, res, next) => {
   }
 
   req.user = user;
+  return next();
+};
+
+/**
+ * Shared verifier for standard customer JWT bound to req.storeId.
+ * Returns { error } or { customer }.
+ */
+async function authenticateCustomerForStore(decoded, req) {
+  if (decoded.type !== "customer") {
+    return { error: { status: 401, code: "INVALID_TOKEN_TYPE", message: "Invalid token type for customer endpoint." } };
+  }
+  if (!decoded.storeId || decoded.storeId.toString() !== req.storeId.toString()) {
+    return { error: { status: 401, code: "TENANT_TOKEN_MISMATCH", message: "Session is not valid for this pharmacy." } };
+  }
+
+  const customer = await CustomerAccount.findOne({
+    _id: decoded.id,
+    store: req.storeId,
+  });
+
+  if (!customer) {
+    return { error: { status: 401, code: "ACCOUNT_NOT_FOUND", message: "Customer account not found." } };
+  }
+  if (!customer.isActive) {
+    return { error: { status: 401, code: "ACCOUNT_DEACTIVATED", message: "Customer account deactivated." } };
+  }
+
+  const currentVersion = customer.tokenVersion || 0;
+  if (decoded.tokenVersion === undefined ? currentVersion > 0 : decoded.tokenVersion !== currentVersion) {
+    return { error: { status: 401, code: "SESSION_REVOKED", message: "Session revoked. Please log in again." } };
+  }
+
+  return { customer };
+}
+
+/**
+ * Shared verifier for global staff JWT + StoreMembership in req.storeId.
+ * Returns { error } or { user, membership }.
+ */
+async function authenticateStaffForStore(decoded, req) {
+  if (decoded.type !== "staff") {
+    return { error: { status: 401, code: "INVALID_TOKEN_TYPE", message: "Invalid token type for staff endpoint." } };
+  }
+
+  const user = await User.findById(decoded.id).select("-password");
+  if (!user) {
+    return { error: { status: 401, code: "USER_NOT_FOUND", message: "User not found." } };
+  }
+  if (!user.isActive) {
+    return { error: { status: 401, code: "ACCOUNT_DEACTIVATED", message: "Account deactivated." } };
+  }
+
+  const currentVersion = user.tokenVersion || 0;
+  if (decoded.tokenVersion === undefined ? currentVersion > 0 : decoded.tokenVersion !== currentVersion) {
+    return { error: { status: 401, code: "SESSION_REVOKED", message: "Session revoked. Please log in again." } };
+  }
+
+  if (req.store.status !== "active") {
+    return { error: { status: 403, code: "STORE_SUSPENDED", message: "This pharmacy account is currently suspended." } };
+  }
+
+  const membership = await StoreMembership.findOne({
+    store: req.storeId,
+    user: user._id,
+  });
+
+  if (!membership) {
+    return { error: { status: 403, code: "NO_STORE_MEMBERSHIP", message: "You do not have a staff membership at this pharmacy." } };
+  }
+  if (membership.status !== "active") {
+    return { error: { status: 403, code: "MEMBERSHIP_SUSPENDED", message: `Staff membership is ${membership.status}.` } };
+  }
+
+  return { user, membership };
+}
+
+/**
+ * Allows either a tenant-bound customer OR a verified staff member of req.storeId.
+ */
+exports.protectCustomerOrStaff = async (req, res, next) => {
+  if (!req.store || !req.storeId) {
+    return res.status(400).json({
+      success: false,
+      message: "Missing pharmacy tenant context.",
+      code: "MISSING_TENANT_CONTEXT",
+    });
+  }
+
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return res.status(401).json({ success: false, message: "Not authorized. No token.", code: "NO_TOKEN" });
+  }
+
+  const token = authHeader.split(" ")[1];
+  let decoded;
+  try {
+    decoded = jwt.verify(token, process.env.JWT_SECRET);
+  } catch {
+    return res.status(401).json({ success: false, message: "Token invalid or expired.", code: "TOKEN_INVALID" });
+  }
+
+  if (decoded.type === "customer") {
+    const result = await authenticateCustomerForStore(decoded, req);
+    if (result.error) {
+      return res.status(result.error.status).json({ success: false, message: result.error.message, code: result.error.code });
+    }
+    req.customer = result.customer;
+    req.actorRole = "customer";
+    return next();
+  }
+
+  if (decoded.type === "staff") {
+    const result = await authenticateStaffForStore(decoded, req);
+    if (result.error) {
+      return res.status(result.error.status).json({ success: false, message: result.error.message, code: result.error.code });
+    }
+    req.user = result.user;
+    req.membership = result.membership;
+    req.actorRole = "staff";
+    return next();
+  }
+
+  return res.status(401).json({
+    success: false,
+    message: "Invalid token type.",
+    code: "INVALID_TOKEN_TYPE",
+  });
+};
+
+/**
+ * Optionally resolves verified staff membership for the current store on public catalog GETs.
+ * Never grants admin access to customers, invalid tokens, or staff from other stores.
+ */
+exports.optionalStaffContext = async (req, res, next) => {
+  req.user = null;
+  req.membership = null;
+
+  if (!req.store || !req.storeId) return next();
+
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith("Bearer ")) return next();
+
+  try {
+    const token = authHeader.split(" ")[1];
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    if (decoded.type !== "staff") return next();
+
+    const result = await authenticateStaffForStore(decoded, req);
+    if (!result.error) {
+      req.user = result.user;
+      req.membership = result.membership;
+    }
+  } catch {
+    // Public fallback on unauthenticated or expired optional token
+  }
+  return next();
+};
+
+/**
+ * Restricts an action to the active Store Owner role on req.membership.
+ */
+exports.requireOwner = (req, res, next) => {
+  if (!req.membership || req.membership.role !== "owner") {
+    return res.status(403).json({
+      success: false,
+      message: "Only pharmacy store owners are authorized to perform this action.",
+      code: "OWNER_REQUIRED",
+    });
+  }
   return next();
 };

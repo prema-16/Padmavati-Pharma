@@ -1,6 +1,10 @@
 const request = require("supertest");
+const jwt = require("jsonwebtoken");
 const app = require("../../index");
 const User = require("../../models/User");
+const Store = require("../../models/Store");
+const StoreMembership = require("../../models/StoreMembership");
+const CustomerAccount = require("../../models/CustomerAccount");
 const Category = require("../../models/Category");
 const Product = require("../../models/Product");
 const Cart = require("../../models/Cart");
@@ -10,6 +14,7 @@ const IdempotencyKey = require("../../models/IdempotencyKey");
 const hashPayload = require("../../utils/hashPayload");
 
 describe("Order Integration, Concurrency & Crash Recovery Tests", () => {
+  let store;
   let customer1;
   let customer1Token;
   let customer2;
@@ -20,26 +25,6 @@ describe("Order Integration, Concurrency & Crash Recovery Tests", () => {
   let product;
 
   beforeEach(async () => {
-    customer1 = await User.create({
-      name: "Customer One",
-      email: "cust1@test.com",
-      password: "Password123!",
-      role: "customer",
-      isActive: true,
-      tokenVersion: 0,
-    });
-    customer1Token = customer1.getSignedJwtToken();
-
-    customer2 = await User.create({
-      name: "Customer Two",
-      email: "cust2@test.com",
-      password: "Password123!",
-      role: "customer",
-      isActive: true,
-      tokenVersion: 0,
-    });
-    customer2Token = customer2.getSignedJwtToken();
-
     adminUser = await User.create({
       name: "Admin User",
       email: "admin_orders@test.com",
@@ -48,14 +33,58 @@ describe("Order Integration, Concurrency & Crash Recovery Tests", () => {
       isActive: true,
       tokenVersion: 0,
     });
-    adminToken = adminUser.getSignedJwtToken();
+
+    store = await Store.create({
+      name: "Test Orders Store",
+      slug: "test-orders-store",
+      drugLicenseNumber: "DL-ORD-001",
+      owner: adminUser._id,
+      contact: { email: "orders@store.test", phone: "9876543210" },
+      address: { street: "1 Order St", city: "Mumbai", state: "MH", zipCode: "400001" },
+      status: "active",
+    });
+
+    await StoreMembership.create({
+      store: store._id,
+      user: adminUser._id,
+      role: "owner",
+      status: "active",
+    });
+
+    adminToken = jwt.sign(
+      { id: adminUser._id, type: "staff", tokenVersion: 0 },
+      process.env.JWT_SECRET,
+      { expiresIn: "1h" }
+    );
+
+    customer1 = await CustomerAccount.create({
+      store: store._id,
+      name: "Customer One",
+      email: "cust1@test.com",
+      password: "Password123!",
+      isActive: true,
+      tokenVersion: 0,
+    });
+    customer1Token = customer1.getSignedCustomerJwtToken();
+
+    customer2 = await CustomerAccount.create({
+      store: store._id,
+      name: "Customer Two",
+      email: "cust2@test.com",
+      password: "Password123!",
+      isActive: true,
+      tokenVersion: 0,
+    });
+    customer2Token = customer2.getSignedCustomerJwtToken();
 
     category = await Category.create({
+      store: store._id,
       name: "Tablets Category",
       isActive: true,
     });
 
     product = await Product.create({
+      store: store._id,
       name: "Limited Stock Medicine",
       description: "Only 1 unit in inventory",
       category: category._id,
@@ -63,7 +92,7 @@ describe("Order Integration, Concurrency & Crash Recovery Tests", () => {
       expiryDate: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000),
       mrp: 100,
       distributorPrice: 70,
-      stock: 1, // Only 1 in stock!
+      stock: 1,
       gstPercentage: 12,
       isActive: true,
     });
@@ -78,14 +107,16 @@ describe("Order Integration, Concurrency & Crash Recovery Tests", () => {
   };
 
   it("should place order, deduct stock atomically, and write inventory log", async () => {
-    // Add to cart
     await Cart.create({
+      store: store._id,
       user: customer1._id,
+      userModel: "CustomerAccount",
       items: [{ product: product._id, quantity: 1 }],
     });
 
     const res = await request(app)
       .post("/api/orders")
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${customer1Token}`)
       .send({
         shippingAddress: validShipping,
@@ -96,12 +127,11 @@ describe("Order Integration, Concurrency & Crash Recovery Tests", () => {
     expect(res.body.success).toBe(true);
     expect(res.body.order.orderNumber).toMatch(/^ORD-/);
 
-    // Verify stock is deducted to 0
     const updatedProduct = await Product.findById(product._id);
     expect(updatedProduct.stock).toBe(0);
 
-    // Verify InventoryLog was recorded
     const log = await InventoryLog.findOne({
+      store: store._id,
       product: product._id,
       orderId: res.body.order._id,
       source: "order_placed",
@@ -112,95 +142,96 @@ describe("Order Integration, Concurrency & Crash Recovery Tests", () => {
   });
 
   it("CRITICAL CONCURRENCY: Two customers ordering the last available unit simultaneously", async () => {
-    // Customer 1 has 1 in cart
     await Cart.create({
+      store: store._id,
       user: customer1._id,
+      userModel: "CustomerAccount",
       items: [{ product: product._id, quantity: 1 }],
     });
 
-    // Customer 2 also has 1 in cart
     await Cart.create({
+      store: store._id,
       user: customer2._id,
+      userModel: "CustomerAccount",
       items: [{ product: product._id, quantity: 1 }],
     });
 
-    // Both place orders concurrently
     const [res1, res2] = await Promise.all([
       request(app)
         .post("/api/orders")
+        .set("X-Store-Slug", store.slug)
         .set("Authorization", `Bearer ${customer1Token}`)
         .send({ shippingAddress: validShipping }),
       request(app)
         .post("/api/orders")
+        .set("X-Store-Slug", store.slug)
         .set("Authorization", `Bearer ${customer2Token}`)
         .send({ shippingAddress: validShipping }),
     ]);
 
     const statuses = [res1.status, res2.status].sort();
-
-    // Exactly one must succeed (201) and exactly one must fail (400)
     expect(statuses).toEqual([201, 400]);
 
-    // Stock must be exactly 0 (no overselling)
     const finalProduct = await Product.findById(product._id);
     expect(finalProduct.stock).toBe(0);
 
-    // Exactly 1 order in database
-    const orderCount = await Order.countDocuments();
+    const orderCount = await Order.countDocuments({ store: store._id });
     expect(orderCount).toBe(1);
   });
 
   it("IDEMPOTENCY: Replaying the same order request returns cached response", async () => {
     await Cart.create({
+      store: store._id,
       user: customer1._id,
+      userModel: "CustomerAccount",
       items: [{ product: product._id, quantity: 1 }],
     });
 
     const idempotencyKey = "test-uuid-key-12345678";
 
-    // First request
     const firstRes = await request(app)
       .post("/api/orders")
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${customer1Token}`)
       .set("Idempotency-Key", idempotencyKey)
       .send({ shippingAddress: validShipping });
     expect(firstRes.status).toBe(201);
     const orderId = firstRes.body.order._id;
 
-    // Second request with same key and same body
     const secondRes = await request(app)
       .post("/api/orders")
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${customer1Token}`)
       .set("Idempotency-Key", idempotencyKey)
       .send({ shippingAddress: validShipping });
 
-    // Must replay exact same response, not fail with duplicate key or create new order
     expect(secondRes.status).toBe(201);
     expect(secondRes.body.order._id).toBe(orderId);
 
-    // Only one order was created
-    const count = await Order.countDocuments();
+    const count = await Order.countDocuments({ store: store._id });
     expect(count).toBe(1);
   });
 
   it("IDEMPOTENCY: Reusing key with different payload returns 422", async () => {
     await Cart.create({
+      store: store._id,
       user: customer1._id,
+      userModel: "CustomerAccount",
       items: [{ product: product._id, quantity: 1 }],
     });
 
     const idempotencyKey = "test-uuid-key-reuse-mismatch";
 
-    // First request
     await request(app)
       .post("/api/orders")
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${customer1Token}`)
       .set("Idempotency-Key", idempotencyKey)
       .send({ shippingAddress: validShipping, notes: "Original notes" });
 
-    // Second request with same key but different body
     const diffRes = await request(app)
       .post("/api/orders")
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${customer1Token}`)
       .set("Idempotency-Key", idempotencyKey)
       .send({ shippingAddress: validShipping, notes: "Different notes altered" });
@@ -213,10 +244,10 @@ describe("Order Integration, Concurrency & Crash Recovery Tests", () => {
     const crashKey = "test-crash-recovery-key-uuid";
     const payload = { shippingAddress: validShipping, notes: "Order before crash" };
 
-    // Simulate scenario:
-    // 1. Order was successfully created and committed with crashKey
     const committedOrder = await Order.create({
+      store: store._id,
       user: customer1._id,
+      userModel: "CustomerAccount",
       orderNumber: "ORD-CRASH-TEST-001",
       idempotencyKey: crashKey,
       items: [{ product: product._id, quantity: 1, price: 70, gst: 8.4, total: 78.4 }],
@@ -226,8 +257,8 @@ describe("Order Integration, Concurrency & Crash Recovery Tests", () => {
       status: "Pending",
     });
 
-    // 2. Server crashed before res.json finished, so IdempotencyKey is still in 'processing' state!
     await IdempotencyKey.create({
+      store: store._id,
       key: crashKey,
       userId: customer1._id,
       operation: "POST:/api/orders",
@@ -236,34 +267,32 @@ describe("Order Integration, Concurrency & Crash Recovery Tests", () => {
       expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
     });
 
-    // 3. Client retries with same crashKey and payload
     const retryRes = await request(app)
       .post("/api/orders")
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${customer1Token}`)
       .set("Idempotency-Key", crashKey)
       .send(payload);
 
-    // Must recover the committed order with 201 without throwing error or duplicating
     expect(retryRes.status).toBe(201);
     expect(retryRes.body.order._id).toBe(committedOrder._id.toString());
 
-    // Verify IdempotencyKey was promoted to 'completed'
-    const updatedKey = await IdempotencyKey.findOne({ key: crashKey, userId: customer1._id });
+    const updatedKey = await IdempotencyKey.findOne({ store: store._id, key: crashKey, userId: customer1._id });
     expect(updatedKey.status).toBe("completed");
     expect(updatedKey.statusCode).toBe(201);
 
-    // Ensure total orders is still exactly 1
-    const totalOrders = await Order.countDocuments();
+    const totalOrders = await Order.countDocuments({ store: store._id });
     expect(totalOrders).toBe(1);
   });
 
   it("INVENTORY INTEGRITY: Admin setting order status to Cancelled restores stock and logs inventory", async () => {
-    // 1. Create an active order with quantity 1 (product stock starts at 1, deduct to 0)
     product.stock = 0;
     await product.save();
 
     const orderToCancel = await Order.create({
+      store: store._id,
       user: customer1._id,
+      userModel: "CustomerAccount",
       orderNumber: "ORD-ADMIN-CANCEL-001",
       items: [{ product: product._id, quantity: 1, price: 70, gst: 8.4, total: 78.4 }],
       shippingAddress: validShipping,
@@ -272,40 +301,39 @@ describe("Order Integration, Concurrency & Crash Recovery Tests", () => {
       status: "Confirmed",
     });
 
-    // 2. Admin updates status to Cancelled
     const cancelRes = await request(app)
       .put(`/api/admin/orders/${orderToCancel._id}/status`)
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${adminToken}`)
       .send({ status: "Cancelled", notes: "Cancelled per customer phone request" });
 
     expect(cancelRes.status).toBe(200);
     expect(cancelRes.body.order.status).toBe("Cancelled");
 
-    // 3. Verify stock restored back to 1
     const refreshedProduct = await Product.findById(product._id);
     expect(refreshedProduct.stock).toBe(1);
 
-    // 4. Verify inventory log
     const cancelLog = await InventoryLog.findOne({
+      store: store._id,
       orderId: orderToCancel._id,
       source: "order_cancelled",
     });
     expect(cancelLog).not.toBeNull();
     expect(cancelLog.delta).toBe(1);
 
-    // 5. Repeated admin update to Cancelled does NOT restore stock a second time (idempotency)
     const repeatRes = await request(app)
       .put(`/api/admin/orders/${orderToCancel._id}/status`)
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${adminToken}`)
       .send({ status: "Cancelled", notes: "Repeat call" });
 
     expect(repeatRes.status).toBe(200);
     const productAfterRepeat = await Product.findById(product._id);
-    expect(productAfterRepeat.stock).toBe(1); // Still 1!
+    expect(productAfterRepeat.stock).toBe(1);
 
-    // 6. Attempting to change status of an already cancelled order returns 400
     const reactivateRes = await request(app)
       .put(`/api/admin/orders/${orderToCancel._id}/status`)
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${adminToken}`)
       .send({ status: "Confirmed" });
 
@@ -315,7 +343,9 @@ describe("Order Integration, Concurrency & Crash Recovery Tests", () => {
 
   it("IDEMPOTENCY: Passing idempotencyKey in request body is supported and idempotent", async () => {
     await Cart.create({
+      store: store._id,
       user: customer1._id,
+      userModel: "CustomerAccount",
       items: [{ product: product._id, quantity: 1 }],
     });
 
@@ -323,22 +353,23 @@ describe("Order Integration, Concurrency & Crash Recovery Tests", () => {
 
     const firstRes = await request(app)
       .post("/api/orders")
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${customer1Token}`)
       .send({ shippingAddress: validShipping, idempotencyKey: bodyKey });
 
     expect(firstRes.status).toBe(201);
     const orderId = firstRes.body.order._id;
 
-    // Retry with same body key
     const secondRes = await request(app)
       .post("/api/orders")
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${customer1Token}`)
       .send({ shippingAddress: validShipping, idempotencyKey: bodyKey });
 
     expect(secondRes.status).toBe(201);
     expect(secondRes.body.order._id).toBe(orderId);
 
-    const totalOrders = await Order.countDocuments();
+    const totalOrders = await Order.countDocuments({ store: store._id });
     expect(totalOrders).toBe(1);
   });
 });

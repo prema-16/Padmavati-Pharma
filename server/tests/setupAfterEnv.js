@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const { MongoMemoryReplSet } = require("mongodb-memory-server");
+const { clearTenantCache } = require("../utils/tenantResolution");
 
 let replSet;
 
@@ -35,6 +36,7 @@ afterAll(async () => {
 }, 30000);
 
 afterEach(async () => {
+  clearTenantCache();
   if (mongoose.connection.readyState === 1) {
     const collections = mongoose.connection.collections;
     for (const key in collections) {

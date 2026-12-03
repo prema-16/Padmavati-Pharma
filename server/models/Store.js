@@ -104,6 +104,7 @@ const storeSchema = new mongoose.Schema(
       enum: ["active", "suspended", "pending_verification", "archived"],
       default: "active",
     },
+    // @deprecated Stage 2.7 Clean Platform: unused at runtime; field and index retained only for schema compatibility.
     isTenantOne: { type: Boolean, default: false },
     version: { type: Number, default: 1 },
     orderSequence: { type: Number, default: 0 },

@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 
 const idempotencyKeySchema = new mongoose.Schema({
+  store: { type: mongoose.Schema.Types.ObjectId, ref: "Store", index: true },
   key: { type: String, required: true },
   userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
   operation: { type: String, required: true },
@@ -16,7 +17,7 @@ const idempotencyKeySchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now },
 });
 
-idempotencyKeySchema.index({ key: 1, userId: 1, operation: 1 }, { unique: true });
+idempotencyKeySchema.index({ store: 1, key: 1, userId: 1, operation: 1 }, { unique: true });
 idempotencyKeySchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 module.exports = mongoose.model("IdempotencyKey", idempotencyKeySchema);

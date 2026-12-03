@@ -1,8 +1,18 @@
 const crypto = require("crypto");
+const bcrypt = require("bcryptjs");
 const CustomerAccount = require("../models/CustomerAccount");
 const sendEmail = require("../utils/sendEmail");
 const loginThrottle = require("../middleware/loginThrottle");
 const logger = require("../utils/logger");
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 // Helper: send customer token response
 const sendCustomerToken = (customer, statusCode, res, additionalData = {}) => {
@@ -165,16 +175,9 @@ exports.getMe = async (req, res, next) => {
       });
     }
 
-    // Seamless upgrade for legacy tokens during the Padmavati transition window
-    let upgradedToken;
-    if (req.isLegacyToken) {
-      upgradedToken = customer.getSignedCustomerJwtToken();
-    }
-
     res.json({
       success: true,
       customer,
-      ...(upgradedToken && { upgradedToken }),
     });
   } catch (err) {
     next(err);
@@ -204,13 +207,33 @@ exports.logout = async (req, res, next) => {
 // @PUT /api/customer/auth/updateprofile
 exports.updateProfile = async (req, res, next) => {
   try {
-    const { name, companyName, phone, licenseNumber, addresses } = req.body;
+    const { name, companyName, phone, licenseNumber, addresses, address } = req.body;
     const updateFields = {};
     if (name) updateFields.name = name;
     if (companyName !== undefined) updateFields.companyName = companyName;
     if (phone !== undefined) updateFields.phone = phone;
     if (licenseNumber !== undefined) updateFields.licenseNumber = licenseNumber;
-    if (addresses !== undefined) updateFields.addresses = addresses;
+    if (addresses !== undefined) {
+      updateFields.addresses = addresses;
+    } else if (
+      address &&
+      typeof address === "object" &&
+      address.street &&
+      address.city &&
+      address.state &&
+      address.zipCode
+    ) {
+      updateFields.addresses = [
+        {
+          street: String(address.street).trim(),
+          city: String(address.city).trim(),
+          state: String(address.state).trim(),
+          zipCode: String(address.zipCode).trim(),
+          country: String(address.country || "India").trim(),
+          isDefault: true,
+        },
+      ];
+    }
 
     const customer = await CustomerAccount.findOneAndUpdate(
       { _id: req.customer._id, store: req.storeId },
@@ -291,6 +314,7 @@ exports.forgotPassword = async (req, res, next) => {
     const customer = await CustomerAccount.findOne({
       store: req.storeId,
       email: normalizedEmail,
+      isActive: true,
     });
 
     if (!customer) {
@@ -307,19 +331,22 @@ exports.forgotPassword = async (req, res, next) => {
     await customer.save();
 
     const clientUrl = process.env.CLIENT_URL || "http://localhost:5173";
-    const resetUrl = `${clientUrl}/reset-password/${token}`;
-    const storeName = req.store.name || "Padmavati Pharma";
-    const primaryColor = req.store.branding?.primaryColor || "#1d4ed8";
+    const storeQuery = req.store?.slug ? `?store=${encodeURIComponent(req.store.slug)}` : "";
+    const resetUrl = `${clientUrl}/reset-password/${token}${storeQuery}`;
+    const storeName = req.store.name || "Veyora Store";
+    const safeStoreName = escapeHtml(storeName);
+    const safeCustomerName = escapeHtml(customer.name);
+    const primaryColor = req.store.branding?.primaryColor || "#10283F";
 
     const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
         <div style="background: ${primaryColor}; padding: 20px; border-radius: 12px 12px 0 0; text-align: center;">
-          <h1 style="color: white; margin: 0; font-size: 24px;">💊 ${storeName}</h1>
+          <h1 style="color: white; margin: 0; font-size: 24px;">💊 ${safeStoreName}</h1>
         </div>
         <div style="background: #f9fafb; padding: 30px; border-radius: 0 0 12px 12px; border: 1px solid #e5e7eb;">
           <h2 style="color: #111827; margin-top: 0;">Reset Your Password</h2>
-          <p style="color: #6b7280;">Hi ${customer.name},</p>
-          <p style="color: #6b7280;">We received a request to reset your password for your account at <strong>${storeName}</strong>. Click the button below to set a new password. This link expires in <strong>1 hour</strong>.</p>
+          <p style="color: #6b7280;">Hi ${safeCustomerName},</p>
+          <p style="color: #6b7280;">We received a request to reset your password for your account at <strong>${safeStoreName}</strong>. Click the button below to set a new password. This link expires in <strong>1 hour</strong>.</p>
           <div style="text-align: center; margin: 30px 0;">
             <a href="${resetUrl}" style="background: ${primaryColor}; color: white; padding: 14px 28px; border-radius: 8px; text-decoration: none; font-weight: bold; font-size: 16px;">
               Reset Password
@@ -374,11 +401,22 @@ exports.resetPassword = async (req, res, next) => {
     }
 
     const resetPasswordToken = crypto.createHash("sha256").update(req.params.token).digest("hex");
-    const customer = await CustomerAccount.findOne({
-      store: req.storeId,
-      resetPasswordToken,
-      resetPasswordExpire: { $gt: Date.now() },
-    });
+    const hashedPassword = await bcrypt.hash(req.body.password, 12);
+
+    const customer = await CustomerAccount.findOneAndUpdate(
+      {
+        store: req.storeId,
+        resetPasswordToken,
+        resetPasswordExpire: { $gt: Date.now() },
+        isActive: true,
+      },
+      {
+        $set: { password: hashedPassword },
+        $unset: { resetPasswordToken: 1, resetPasswordExpire: 1 },
+        $inc: { tokenVersion: 1 },
+      },
+      { returnDocument: "after" }
+    );
 
     if (!customer) {
       return res.status(400).json({
@@ -387,12 +425,6 @@ exports.resetPassword = async (req, res, next) => {
         code: "INVALID_RESET_TOKEN",
       });
     }
-
-    customer.password = req.body.password;
-    customer.resetPasswordToken = undefined;
-    customer.resetPasswordExpire = undefined;
-    customer.tokenVersion = (customer.tokenVersion || 0) + 1;
-    await customer.save();
 
     logger.info("Customer reset password successfully", {
       customerId: customer._id,

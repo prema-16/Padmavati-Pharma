@@ -2,12 +2,16 @@ import { useState, useEffect } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 import {
-  FaPills, FaEye, FaEyeSlash, FaArrowLeft,
+  FaEye, FaEyeSlash, FaArrowLeft,
   FaUser, FaEnvelope, FaBuilding, FaPhone,
   FaIdCard, FaLock, FaExclamationCircle,
+  FaPills, FaFileInvoiceDollar, FaTruck,
 } from "react-icons/fa";
 import { register, clearError } from "../../redux/slices/authSlice";
 import toast from "react-hot-toast";
+import PlatformLogo from "../../components/brand/PlatformLogo";
+import { useTenantBrand } from "../../context/TenantBrandContext";
+import { useDocumentTitle } from "../../hooks/useDocumentTitle";
 
 /* ── Reusable inline error message ──────────────────────────── */
 function FieldError({ msg }) {
@@ -22,18 +26,20 @@ function FieldError({ msg }) {
 
 /* ── Validation rules ────────────────────────────────────────── */
 const rules = {
-  name:            (v) => (!v.trim()                              ? "Full name is required."              : ""),
-  email:           (v) => (!v.trim()                              ? "Email address is required."          :
-                           !/\S+@\S+\.\S+/.test(v)               ? "Enter a valid email address."        : ""),
-  companyName:     (v) => (!v.trim()                              ? "Company / Store name is required."   : ""),
-  licenseNumber:   (v) => (!v.trim()                              ? "Drug license number is required."    : ""),
-  password:        (v) => (!v                                     ? "Password is required."               :
-                           v.length < 6                           ? "Password must be at least 6 characters." : ""),
-  confirmPassword: (v, form) => (!v                               ? "Please confirm your password."      :
-                           v !== form.password                    ? "Passwords do not match."             : ""),
+  name: (v) => (!v.trim() ? "Full name is required." : ""),
+  email: (v) => (!v.trim() ? "Email address is required." :
+    !/\S+@\S+\.\S+/.test(v) ? "Enter a valid email address." : ""),
+  companyName: (v) => (!v.trim() ? "Company / Store name is required." : ""),
+  licenseNumber: (v) => (!v.trim() ? "Drug license number is required." : ""),
+  password: (v) => (!v ? "Password is required." :
+    v.length < 6 ? "Password must be at least 6 characters." : ""),
+  confirmPassword: (v, form) => (!v ? "Please confirm your password." :
+    v !== form.password ? "Passwords do not match." : ""),
 };
 
 export default function Register() {
+  useDocumentTitle("Create Account", "platform");
+  const { platform, tenant } = useTenantBrand();
   const dispatch = useDispatch();
   const navigate = useNavigate();
   const { loading, error, user } = useSelector((s) => s.auth);
@@ -41,8 +47,8 @@ export default function Register() {
     name: "", email: "", companyName: "",
     licenseNumber: "", phone: "", password: "", confirmPassword: "",
   });
-  const [errors,  setErrors]  = useState({});
-  const [showPw,  setShowPw]  = useState(false);
+  const [errors, setErrors] = useState({});
+  const [showPw, setShowPw] = useState(false);
   const [showCPw, setShowCPw] = useState(false);
 
   useEffect(() => {
@@ -81,45 +87,49 @@ export default function Register() {
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    if (!tenant.isConfigured) {
+      toast.error("Open a pharmacy storefront (?store=<slug> or subdomain) to register.");
+      return;
+    }
     if (!validateAll()) return;
     const { confirmPassword, ...data } = form;
-    dispatch(register(data));
+    dispatch(register({ ...data, tenantSlug: tenant.slug || "" }));
   };
 
   const inputClass = (field) =>
-    `input pl-10 h-12 text-base transition-all ${
-      errors[field]
-        ? "border-red-400 focus:border-red-500 focus:ring-red-100 bg-red-50/30"
-        : ""
+    `input pl-10 h-12 text-base transition-all ${errors[field]
+      ? "border-red-400 focus:border-red-500 focus:ring-red-100 bg-red-50/30"
+      : ""
     }`;
 
   return (
     <div className="min-h-screen flex flex-col md:grid md:grid-cols-2">
 
       {/* ── Left panel — desktop only ── */}
-      <div className="hidden md:flex bg-gradient-to-br from-primary to-primary-dark items-center justify-center p-12">
-        <div className="text-white max-w-sm">
-          <div className="flex items-center gap-3 mb-8">
-            <div className="w-12 h-12 bg-white/20 rounded-xl flex items-center justify-center">
-              <FaPills className="text-2xl" />
-            </div>
-            <span className="font-bold text-2xl">Padmavati Pharma</span>
+      <div className="hidden md:flex bg-gradient-to-br from-primary via-primary-mid to-primary-dark items-center justify-center p-12 relative overflow-hidden">
+        <div className="absolute -bottom-24 -right-24 w-72 h-72 rounded-full bg-secondary/15 blur-3xl pointer-events-none" />
+        <div className="text-white max-w-md relative">
+          <div className="mb-8">
+            <PlatformLogo size="lg" variant="light" showTagline={true} />
           </div>
-          <h2 className="text-3xl font-bold mb-4">Join Padmavati Pharma</h2>
-          <p className="text-blue-100 leading-7 mb-8">
-            Register your pharmacy, clinic or hospital to access thousands of genuine pharmaceutical products at wholesale prices.
+          <h2 className="text-3xl font-bold mb-3 tracking-tight">
+            {tenant.isConfigured ? `Register with ${tenant.name}` : `Connect on ${platform.name}`}
+          </h2>
+          <p className="text-slate-300 leading-7 mb-8 text-sm">
+            Register your licensed pharmacy, clinic, or healthcare buyer account to order verified stock with compliant digital billing.
           </p>
           {[
-            ["💊", "10,000+ Products", "Tablets, capsules, syrups & more"],
-            ["💰", "Wholesale Prices", "Save up to 30% vs retail"],
-            ["📄", "GST Invoicing",    "Automated compliant billing"],
-            ["🚚", "Fast Delivery",    "Pan-India shipping"],
-          ].map(([icon, title, desc]) => (
-            <div key={title} className="flex items-start gap-3 mb-4">
-              <div className="w-10 h-10 bg-white/10 rounded-lg flex items-center justify-center flex-shrink-0 text-lg">{icon}</div>
+            { icon: FaPills, title: "Verified Catalog", desc: "Structured inventory across therapeutic categories" },
+            { icon: FaFileInvoiceDollar, title: "GST Compliant Billing", desc: "Transparent pricing & itemized tax invoices" },
+            { icon: FaTruck, title: "Reliable Logistics", desc: "Dispatch tracking & delivery updates" },
+          ].map(({ icon: Icon, title, desc }) => (
+            <div key={title} className="flex items-start gap-3.5 mb-5">
+              <div className="w-10 h-10 bg-white/10 border border-white/10 rounded-xl flex items-center justify-center flex-shrink-0">
+                <Icon className="text-accent-bright text-sm" />
+              </div>
               <div>
-                <p className="font-semibold">{title}</p>
-                <p className="text-blue-200 text-sm">{desc}</p>
+                <p className="font-semibold text-sm text-white">{title}</p>
+                <p className="text-slate-300 text-xs mt-0.5">{desc}</p>
               </div>
             </div>
           ))}
@@ -127,19 +137,14 @@ export default function Register() {
       </div>
 
       {/* ── Right panel ── */}
-      <div className="flex-1 flex flex-col bg-gray-50 overflow-y-auto">
+      <div className="flex-1 flex flex-col bg-slate-50 overflow-y-auto">
 
         {/* Mobile top bar */}
         <div className="md:hidden flex items-center justify-between px-4 pt-5 pb-2">
-          <Link to="/" className="flex items-center gap-1.5 text-gray-500 text-sm hover:text-primary transition-colors">
-            <FaArrowLeft className="text-xs" /> Home
+          <Link to="/" className="flex items-center gap-1.5 text-slate-500 text-sm hover:text-primary transition-colors">
+            <FaArrowLeft className="text-xs" /> Storefront
           </Link>
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 bg-primary rounded-lg flex items-center justify-center">
-              <FaPills className="text-white text-xs" />
-            </div>
-            <span className="font-bold text-sm text-primary">Padmavati Pharma</span>
-          </div>
+          <PlatformLogo size="xs" variant="dark" />
         </div>
 
         {/* Form area */}
@@ -147,14 +152,25 @@ export default function Register() {
           <div className="w-full max-w-sm">
 
             <div className="mb-5">
-              <h1 className="text-2xl sm:text-3xl font-bold text-gray-800 leading-tight">Create Account</h1>
-              <p className="text-gray-500 text-sm mt-1">Fill in your details to get started</p>
+              <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 leading-tight">Create Account</h1>
+              <p className="text-slate-500 text-sm mt-1">
+                {tenant.isConfigured
+                  ? `Register as a verified wholesale buyer at ${tenant.name}`
+                  : "Buyer registration requires an active pharmacy storefront"}
+              </p>
             </div>
+
+            {!tenant.isConfigured && (
+              <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                Select a pharmacy storefront via subdomain or{" "}
+                <span className="font-mono font-semibold">?store=&lt;slug&gt;</span> before creating a buyer account.
+              </div>
+            )}
 
             <form
               onSubmit={handleSubmit}
               noValidate
-              className="bg-white rounded-2xl border border-gray-100 shadow-sm px-5 py-6 sm:px-7 sm:py-7 space-y-4"
+              className="card px-5 py-6 sm:px-7 sm:py-7 space-y-4"
             >
 
               {/* Full Name */}
@@ -206,7 +222,7 @@ export default function Register() {
                     onChange={set("companyName")}
                     onBlur={blur("companyName")}
                     className={inputClass("companyName")}
-                    placeholder="Apollo Pharmacy"
+                    placeholder="City Care Pharmacy"
                   />
                 </div>
                 <FieldError msg={errors.companyName} />

@@ -1,8 +1,13 @@
 import { useState } from "react";
-import { Link, useParams, useNavigate } from "react-router-dom";
-import { FaPills, FaEye, FaEyeSlash, FaLock, FaExclamationCircle } from "react-icons/fa";
+import { Link, useParams, useNavigate, useLocation } from "react-router-dom";
+import { useDispatch } from "react-redux";
+import { FaEye, FaEyeSlash, FaLock, FaExclamationCircle, FaCheckCircle } from "react-icons/fa";
 import api from "../../services/api";
 import toast from "react-hot-toast";
+import PlatformLogo from "../../components/brand/PlatformLogo";
+import { useDocumentTitle } from "../../hooks/useDocumentTitle";
+import { useTenantBrand } from "../../context/TenantBrandContext";
+import { clearCrossTenantSession } from "../../redux/slices/authSlice";
 
 function FieldError({ msg }) {
   if (!msg) return null;
@@ -15,22 +20,26 @@ function FieldError({ msg }) {
 }
 
 export default function ResetPassword() {
+  useDocumentTitle("Reset Password", "platform");
   const { token } = useParams();
-  const navigate  = useNavigate();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const dispatch = useDispatch();
+  const { tenant } = useTenantBrand();
   const [password, setPassword] = useState("");
-  const [confirm,  setConfirm]  = useState("");
-  const [showPwd,  setShowPwd]  = useState(false);
-  const [loading,  setLoading]  = useState(false);
-  const [done,     setDone]     = useState(false);
-  const [errors,   setErrors]   = useState({});
+  const [confirm, setConfirm] = useState("");
+  const [showPwd, setShowPwd] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [done, setDone] = useState(false);
+  const [errors, setErrors] = useState({});
 
   const validateField = (name, val, all = { password, confirm }) => {
     if (name === "password") {
-      if (!val)         return "New password is required.";
+      if (!val) return "New password is required.";
       if (val.length < 6) return "Password must be at least 6 characters.";
     }
     if (name === "confirm") {
-      if (!val)           return "Please confirm your password.";
+      if (!val) return "Please confirm your password.";
       if (val !== all.password) return "Passwords do not match.";
     }
     return "";
@@ -38,45 +47,48 @@ export default function ResetPassword() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const pwErr  = validateField("password", password);
-    const cfmErr = validateField("confirm",  confirm, { password, confirm });
+    if (!tenant.isConfigured) {
+      toast.error("Open the pharmacy reset link (?store=<slug> or subdomain) to reset your password.");
+      return;
+    }
+    const pwErr = validateField("password", password);
+    const cfmErr = validateField("confirm", confirm, { password, confirm });
     if (pwErr || cfmErr) { setErrors({ password: pwErr, confirm: cfmErr }); return; }
 
     setLoading(true);
     try {
-      await api.put(`/auth/resetpassword/${token}`, { password });
+      await api.put(`/customer/auth/resetpassword/${encodeURIComponent(token || "")}`, { password });
+      dispatch(clearCrossTenantSession());
       setDone(true);
       toast.success("Password reset successfully");
-      setTimeout(() => navigate("/login"), 2500);
+      setTimeout(() => navigate(`/login${location.search || ""}`), 2500);
     } catch (err) {
       toast.error(err.response?.data?.message || "Invalid or expired link");
     } finally { setLoading(false); }
   };
 
   const inputClass = (field) =>
-    `input h-12 text-base pl-10 ${field === "password" ? "pr-12" : ""} ${
-      errors[field] ? "border-red-400 bg-red-50/30 focus:border-red-500 focus:ring-red-100" : ""
+    `input h-12 text-base pl-10 ${field === "password" ? "pr-12" : ""} ${errors[field] ? "border-red-400 bg-red-50/30 focus:border-red-500 focus:ring-red-100" : ""
     }`;
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50 p-6">
+    <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
       <div className="w-full max-w-md">
-        <div className="flex items-center gap-2.5 mb-8 justify-center">
-          <div className="w-10 h-10 bg-primary rounded-xl flex items-center justify-center">
-            <FaPills className="text-white text-lg" />
-          </div>
-          <span className="font-bold text-xl text-primary">Padmavati Pharma</span>
+        <div className="flex justify-center mb-8">
+          <PlatformLogo size="md" variant="dark" showTagline={true} />
         </div>
 
-        <h1 className="text-2xl font-bold text-center mb-2">Set New Password</h1>
-        <p className="text-gray-500 text-sm text-center mb-8">Enter a strong new password for your account</p>
+        <h1 className="text-2xl font-bold text-slate-900 text-center mb-2">Set New Password</h1>
+        <p className="text-slate-500 text-sm text-center mb-8">Enter a strong new password for your account</p>
 
         {done ? (
-          <div className="bg-green-50 border border-green-200 rounded-2xl p-8 text-center">
-            <div className="text-5xl mb-4">✅</div>
-            <h3 className="font-bold text-green-700 text-lg mb-2">Password Updated!</h3>
-            <p className="text-green-600 text-sm mb-6">Redirecting you to login...</p>
-            <Link to="/login" className="btn-primary">Go to Login</Link>
+          <div className="bg-secondary-light border border-secondary/20 rounded-2xl p-8 text-center">
+            <div className="w-14 h-14 mx-auto mb-4 rounded-2xl bg-white flex items-center justify-center shadow-sm">
+              <FaCheckCircle className="text-3xl text-secondary" />
+            </div>
+            <h3 className="font-bold text-primary text-lg mb-2">Password Updated!</h3>
+            <p className="text-slate-600 text-sm mb-6">Redirecting you to sign in...</p>
+            <Link to={`/login${location.search || ""}`} className="btn-primary">Go to Sign In</Link>
           </div>
         ) : (
           <form onSubmit={handleSubmit} noValidate className="bg-white border border-gray-100 rounded-2xl shadow-sm p-8 space-y-5">

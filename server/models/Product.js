@@ -2,6 +2,7 @@ const mongoose = require("mongoose");
 
 const productSchema = new mongoose.Schema(
   {
+    store: { type: mongoose.Schema.Types.ObjectId, ref: "Store", index: true },
     name: { type: String, required: true, trim: true },
     description: { type: String, required: true },
     category: { type: mongoose.Schema.Types.ObjectId, ref: "Category", required: true },
@@ -28,5 +29,8 @@ const productSchema = new mongoose.Schema(
 );
 
 productSchema.index({ name: "text", description: "text", manufacturer: "text" });
+productSchema.index({ store: 1, category: 1, isActive: 1 });
+productSchema.index({ store: 1, isActive: 1, distributorPrice: 1 });
+productSchema.index({ store: 1, createdAt: -1 });
 
 module.exports = mongoose.model("Product", productSchema);

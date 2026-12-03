@@ -218,15 +218,14 @@ describe("Phase 2 Stage 2.2 — Tenant Context Middleware Security Tests", () =>
   });
 
   describe("Positive Tenant Resolution Scenarios", () => {
-    it("should resolve Padmavati Pharma via allowlisted legacy storefront Origin", async () => {
+    it("should fail closed (404) on legacy Padmavati Vercel Origin under Stage 2.7 clean platform", async () => {
       const res = await request(app)
         .get("/api/storefront/info")
         .set("Origin", "https://padmavati-pharma-e5mzwqqo9-premanand-londhe-s-projects.vercel.app");
 
-      expect(res.status).toBe(200);
-      expect(res.body.success).toBe(true);
-      expect(res.body.slug).toBe("padmavati");
-      expect(res.headers["x-store-slug"]).toBe("padmavati");
+      expect(res.status).toBe(404);
+      expect(res.body.success).toBe(false);
+      expect(res.body.code).toBe("TENANT_NOT_FOUND");
     });
 
     it("should resolve registered pharmacy via platform subdomain Origin", async () => {

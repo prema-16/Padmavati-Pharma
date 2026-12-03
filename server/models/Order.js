@@ -1,9 +1,16 @@
 const mongoose = require("mongoose");
+const {
+  USER_MODEL_ENUM,
+  resolveUserRefPath,
+  registerUserModelFallbackVirtual,
+} = require("../utils/userModelRef");
 
 const orderSchema = new mongoose.Schema(
   {
-    user: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
-    orderNumber: { type: String, unique: true },
+    store: { type: mongoose.Schema.Types.ObjectId, ref: "Store", index: true },
+    user: { type: mongoose.Schema.Types.ObjectId, required: true, refPath: resolveUserRefPath },
+    userModel: { type: String, enum: USER_MODEL_ENUM },
+    orderNumber: { type: String },
     items: [
       {
         product: { type: mongoose.Schema.Types.ObjectId, ref: "Product" },
@@ -34,6 +41,7 @@ const orderSchema = new mongoose.Schema(
     deliveredAt: Date,
     cancelledAt: { type: Date },
     idempotencyKey: { type: String },
+    idempotencyPayloadHash: { type: String },
     statusHistory: [
       {
         status: String,
@@ -46,6 +54,18 @@ const orderSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-orderSchema.index({ idempotencyKey: 1 }, { unique: true, sparse: true });
+orderSchema.index(
+  { store: 1, user: 1, idempotencyKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { idempotencyKey: { $type: "string" } },
+    name: "store_1_user_1_idempotencyKey_1_partial",
+  }
+);
+orderSchema.index({ store: 1, orderNumber: 1 }, { unique: true });
+orderSchema.index({ store: 1, user: 1, createdAt: -1 });
+orderSchema.index({ store: 1, status: 1, createdAt: -1 });
+
+registerUserModelFallbackVirtual(orderSchema);
 
 module.exports = mongoose.model("Order", orderSchema);

@@ -53,21 +53,27 @@ const loginThrottle = {
     attempts.clear();
   },
 
-  async checkThrottle(req, res, next) {
-    const email = req.body?.email;
-    if (!email) return next();
+  forScope(explicitScope) {
+    return async function scopedThrottle(req, res, next) {
+      const email = req.body?.email;
+      if (typeof email !== "string" || !email.trim()) return next();
 
-    const tenantId = req.storeId || req.tenantId || "global";
-    const key = makeKey(email, tenantId);
-    const record = attempts.get(key);
-    const now = Date.now();
+      const tenantId = explicitScope || req.storeId || req.tenantId || "global";
+      const key = makeKey(email, tenantId);
+      const record = attempts.get(key);
+      const now = Date.now();
 
-    if (record && now <= record.resetAt && record.count >= MAX_ATTEMPTS) {
-      // Artificial delay of 2 seconds to slow down brute-force attempts
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-    }
+      if (record && now <= record.resetAt && record.count >= MAX_ATTEMPTS) {
+        // Artificial delay of 2 seconds to slow down brute-force attempts
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
 
-    next();
+      next();
+    };
+  },
+
+  checkThrottle(req, res, next) {
+    return loginThrottle.forScope(null)(req, res, next);
   },
 };
 

@@ -12,9 +12,17 @@ const User = require("./models/User");
 const Category = require("./models/Category");
 const Product = require("./models/Product");
 
-// HARD SAFETY GUARD: Never run in production
+// HARD SAFETY GUARD: Never run in production or without explicit legacy demo opt-in
 if (process.env.NODE_ENV === "production") {
   console.error("FATAL: Seeder execution blocked in production environment (Rule 2 violation).");
+  process.exit(1);
+}
+
+if (!process.argv.includes("--confirm-legacy-demo-seed")) {
+  console.error(
+    "DISABLED / LEGACY DEMO SEEDER: Padmavati Pharma is not Tenant #1 under Stage 2.7 clean-platform policy.\n" +
+      "Refusing to seed legacy single-tenant demo records without --confirm-legacy-demo-seed."
+  );
   process.exit(1);
 }
 
@@ -34,11 +42,15 @@ const seed = async () => {
       console.log("ℹ️  Running in safe additive mode (no existing data will be deleted).");
     }
 
-    // 1. Users — Additive upsert
+    // 1. Users — Additive upsert (requires explicit local env variables; zero hardcoded credentials)
+    const demoPassword = process.env.SEED_DEMO_PASSWORD;
+    if (!demoPassword) {
+      throw new Error("SEED_DEMO_PASSWORD environment variable is required to seed legacy demo accounts.");
+    }
     const seedUsers = [
-      { name: "Admin Owner", email: "premanandlondhe16@gmail.com", password: await bcrypt.hash("Prema@16", 12), role: "owner", companyName: "Padmavati Pharma HQ", licenseNumber: "LIC-OWNER-001", phone: "9876543210", isEmailVerified: true, isActive: true },
-      { name: "Staff Member", email: "staff@padmavatipharma.com", password: await bcrypt.hash("staff123", 12), role: "staff", companyName: "Padmavati Pharma HQ", licenseNumber: "LIC-STAFF-001", phone: "9876543211", isEmailVerified: true, isActive: true },
-      { name: "John Pharmacy", email: "john@pharmacy.com", password: await bcrypt.hash("john123", 12), role: "customer", companyName: "John Medical Store", licenseNumber: "LIC-CUST-001", phone: "9876543212", isEmailVerified: true, isActive: true },
+      { name: "Demo Owner", email: process.env.SEED_OWNER_EMAIL || "owner@example.invalid", password: await bcrypt.hash(demoPassword, 12), role: "owner", companyName: "Demo Pharmacy HQ", licenseNumber: "LIC-OWNER-001", phone: "9000000001", isEmailVerified: true, isActive: true },
+      { name: "Demo Staff", email: process.env.SEED_STAFF_EMAIL || "staff@example.invalid", password: await bcrypt.hash(demoPassword, 12), role: "staff", companyName: "Demo Pharmacy HQ", licenseNumber: "LIC-STAFF-001", phone: "9000000002", isEmailVerified: true, isActive: true },
+      { name: "Demo Customer", email: process.env.SEED_CUSTOMER_EMAIL || "customer@example.invalid", password: await bcrypt.hash(demoPassword, 12), role: "customer", companyName: "Demo Customer Store", licenseNumber: "LIC-CUST-001", phone: "9000000003", isEmailVerified: true, isActive: true },
     ];
 
     for (const u of seedUsers) {

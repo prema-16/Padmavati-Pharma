@@ -1,6 +1,12 @@
 const router = require("express").Router();
 const ctrl = require("../controllers/productController");
-const { protect, authorize } = require("../middleware/auth");
+const { requireTenantContext } = require("../middleware/tenantContext");
+const {
+  protectStaff,
+  requirePermission,
+  requireOwner,
+  optionalStaffContext,
+} = require("../middleware/auth");
 const upload = require("../middleware/upload");
 const validate = require("../middleware/validate");
 const {
@@ -8,13 +14,15 @@ const {
   validateUpdateProduct,
 } = require("../middleware/validators/product.validators");
 
-router.get("/", ctrl.getProducts);
+router.use(requireTenantContext);
+
+router.get("/", optionalStaffContext, ctrl.getProducts);
 router.get("/featured", ctrl.getFeaturedProducts);
-router.get("/:id", ctrl.getProduct);
+router.get("/:id", optionalStaffContext, ctrl.getProduct);
 router.post(
   "/",
-  protect,
-  authorize("owner", "staff"),
+  protectStaff,
+  requirePermission("catalog:write"),
   upload.single("image"),
   validateCreateProduct,
   validate,
@@ -22,13 +30,13 @@ router.post(
 );
 router.put(
   "/:id",
-  protect,
-  authorize("owner", "staff"),
+  protectStaff,
+  requirePermission("catalog:write"),
   upload.single("image"),
   validateUpdateProduct,
   validate,
   ctrl.updateProduct
 );
-router.delete("/:id", protect, authorize("owner"), ctrl.deleteProduct);
+router.delete("/:id", protectStaff, requireOwner, ctrl.deleteProduct);
 
 module.exports = router;

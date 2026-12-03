@@ -1,4 +1,6 @@
 import { Component } from "react";
+import { FaExclamationTriangle } from "react-icons/fa";
+import PlatformLogo from "../brand/PlatformLogo";
 
 export default class ErrorBoundary extends Component {
   constructor(props) {
@@ -17,21 +19,28 @@ export default class ErrorBoundary extends Component {
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen flex items-center justify-center bg-gray-50 p-6">
-          <div className="max-w-lg w-full bg-white border border-red-100 rounded-2xl p-8 shadow-sm text-center">
-            <div className="text-5xl mb-4">⚠️</div>
-            <h2 className="text-xl font-bold text-gray-800 mb-2">Something went wrong</h2>
-            <p className="text-gray-500 text-sm mb-4">
-              {this.state.error?.message || "An unexpected error occurred"}
+        <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
+          <div className="max-w-lg w-full bg-white border border-slate-200 rounded-2xl p-8 shadow-sm text-center">
+            <div className="flex justify-center mb-5">
+              <PlatformLogo size="sm" />
+            </div>
+            <div className="w-14 h-14 mx-auto mb-4 rounded-2xl bg-red-50 border border-red-100 flex items-center justify-center">
+              <FaExclamationTriangle className="text-2xl text-red-500" />
+            </div>
+            <h2 className="text-xl font-bold text-slate-900 mb-2">Something went wrong</h2>
+            <p className="text-slate-500 text-sm mb-4">
+              {this.state.error?.message || "An unexpected interface error occurred."}
             </p>
-            <pre className="bg-red-50 text-red-700 text-xs rounded-lg p-4 text-left overflow-auto max-h-48 mb-5">
-              {this.state.error?.stack}
-            </pre>
+            {this.state.error?.stack && (
+              <pre className="bg-slate-50 border border-slate-200 text-slate-700 text-xs rounded-xl p-4 text-left overflow-auto max-h-40 mb-5">
+                {this.state.error.stack}
+              </pre>
+            )}
             <button
               onClick={() => window.location.reload()}
-              className="btn-primary"
+              className="btn-primary mx-auto"
             >
-              Reload Page
+              Reload Application
             </button>
           </div>
         </div>

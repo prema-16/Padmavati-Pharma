@@ -2,7 +2,8 @@ const mongoose = require("mongoose");
 
 const categorySchema = new mongoose.Schema(
   {
-    name: { type: String, required: true, unique: true, trim: true },
+    store: { type: mongoose.Schema.Types.ObjectId, ref: "Store", index: true },
+    name: { type: String, required: true, trim: true },
     description: String,
     image: String,
     isActive: { type: Boolean, default: true },
@@ -10,6 +11,15 @@ const categorySchema = new mongoose.Schema(
     deletedAt: { type: Date },
   },
   { timestamps: true }
+);
+
+categorySchema.index(
+  { store: 1, name: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { deletedAt: null },
+    name: "store_1_name_1_partial",
+  }
 );
 
 module.exports = mongoose.model("Category", categorySchema);

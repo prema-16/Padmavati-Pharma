@@ -20,13 +20,10 @@ const RESERVED_SLUGS = new Set([
   "public",
 ]);
 
-// Default allowlisted legacy Padmavati storefront hosts
-const DEFAULT_PADMAVATI_LEGACY_HOSTS = [
-  "padmavati-pharma-e5mzwqqo9-premanand-londhe-s-projects.vercel.app",
-  "padmavati-pharma.vercel.app",
-];
+// Legacy Padmavati storefront auto-mapping removed in Stage 2.7 clean-platform initialization.
+const DEFAULT_PADMAVATI_LEGACY_HOSTS = [];
 
-// Backend API hosts that represent shared infrastructure and MUST NEVER default to Padmavati
+// Backend API hosts that represent shared infrastructure and MUST NEVER auto-resolve a tenant
 const DEFAULT_SHARED_BACKEND_HOSTS = [
   "padmavati-pharma.onrender.com",
   "onrender.com",
@@ -117,13 +114,11 @@ function extractHostname(rawUrlOrHost) {
 }
 
 /**
- * Returns the allowlist of legacy Padmavati storefront hosts
+ * Legacy Padmavati host allowlist disabled in Stage 2.7 (clean-platform start).
+ * Retained as an empty set exporter only so older callers remain signature-compatible.
  */
 function getPadmavatiLegacyHosts() {
-  const envHosts = process.env.PADMAVATI_LEGACY_STOREFRONT_HOSTS
-    ? process.env.PADMAVATI_LEGACY_STOREFRONT_HOSTS.split(",").map((h) => h.trim().toLowerCase().replace(/\.+$/, "")).filter(Boolean)
-    : [];
-  return new Set([...DEFAULT_PADMAVATI_LEGACY_HOSTS, ...envHosts]);
+  return new Set(DEFAULT_PADMAVATI_LEGACY_HOSTS);
 }
 
 /**
@@ -149,8 +144,12 @@ function getCachedTenant(key) {
     TENANT_CACHE.delete(key);
     return null;
   }
-  // Return a deep clone so downstream mutations cannot pollute the cache
-  return JSON.parse(JSON.stringify(entry.store));
+  // Return a deep clone with restored ObjectId _id so downstream aggregations match live DB docs
+  const cloned = JSON.parse(JSON.stringify(entry.store));
+  if (cloned && typeof cloned._id === "string" && mongoose.Types.ObjectId.isValid(cloned._id)) {
+    cloned._id = new mongoose.Types.ObjectId(cloned._id);
+  }
+  return cloned;
 }
 
 function setCachedTenant(key, store) {
@@ -230,26 +229,15 @@ async function resolveSingleSource({ id, slug, host, pathSlug }) {
     const cleanHost = extractHostname(host);
     if (!cleanHost) return null;
 
-    // A. Explicit shared backend host guard: Never default to Padmavati
+    // A. Explicit shared backend host guard: Never resolve a tenant on shared API infrastructure
     const sharedHosts = getSharedBackendHosts();
     if (sharedHosts.has(cleanHost)) {
       // Hitting the backend host directly without tenant headers/slugs
       return null;
     }
 
-    // B. Check restricted Padmavati legacy storefront allowlist
-    const padmavatiHosts = getPadmavatiLegacyHosts();
-    if (padmavatiHosts.has(cleanHost)) {
-      const cacheKey = "special:padmavati_tenant_one";
-      const cached = getCachedTenant(cacheKey);
-      if (cached) return cached;
-
-      const tenantOne = await Store.findOne({
-        $or: [{ isTenantOne: true }, { slug: "padmavati" }],
-      });
-      if (tenantOne) setCachedTenant(cacheKey, tenantOne);
-      return tenantOne;
-    }
+    // Legacy Padmavati host / isTenantOne auto-resolution disabled in Stage 2.7:
+    // Storefronts resolve strictly via verified custom domains, *.platform subdomains, or explicit slug/id selectors.
 
     // C. Check verified custom domain
     const domainCacheKey = `domain:${cleanHost}`;
@@ -272,7 +260,28 @@ async function resolveSingleSource({ id, slug, host, pathSlug }) {
       return customStore;
     }
 
-    // D. Check platform subdomain: <slug>.platform.domain
+    // D. Check development *.localhost subdomain: <slug>.localhost
+    if (cleanHost.endsWith(".localhost")) {
+      const localSubdomain = cleanHost.slice(0, -".localhost".length);
+      if (localSubdomain && !localSubdomain.includes(".")) {
+        if (isReservedSlug(localSubdomain)) {
+          throw new TenantError(`Reserved subdomain '${localSubdomain}' is not a pharmacy tenant.`, 400, "RESERVED_SUBDOMAIN");
+        }
+        if (isValidSlug(localSubdomain)) {
+          const localCacheKey = `slug:${localSubdomain}`;
+          const cachedLocal = getCachedTenant(localCacheKey);
+          if (cachedLocal) return cachedLocal;
+
+          const localStore = await Store.findOne({ slug: localSubdomain });
+          if (localStore) {
+            setCachedTenant(localCacheKey, localStore);
+            return localStore;
+          }
+        }
+      }
+    }
+
+    // E. Check platform subdomain: <slug>.platform.domain
     const platformDomain = (process.env.PLATFORM_DOMAIN || "saasplatform.com").toLowerCase();
     if (cleanHost.endsWith(`.${platformDomain}`)) {
       const subdomain = cleanHost.replace(`.${platformDomain}`, "");
@@ -286,8 +295,10 @@ async function resolveSingleSource({ id, slug, host, pathSlug }) {
           if (cachedSub) return cachedSub;
 
           const subStore = await Store.findOne({ slug: subdomain });
-          if (subStore) setCachedTenant(subCacheKey, subStore);
-          return subStore;
+          if (subStore) {
+            setCachedTenant(subCacheKey, subStore);
+            return subStore;
+          }
         }
       }
     }

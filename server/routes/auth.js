@@ -12,7 +12,7 @@ const {
 } = require("../middleware/validators/auth.validators");
 
 router.post("/register", validateRegister, validate, ctrl.register);
-router.post("/login", loginThrottle.checkThrottle, validateLogin, validate, ctrl.login);
+router.post("/login", validateLogin, validate, loginThrottle.checkThrottle, ctrl.login);
 router.post("/logout", protect, ctrl.logout);
 router.get("/me", protect, ctrl.getMe);
 router.put("/updateprofile", protect, ctrl.updateProfile);

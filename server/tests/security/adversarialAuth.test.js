@@ -439,16 +439,15 @@ describe("Phase 2 Stage 2.3 — Adversarial Security Penetration Tests (SEC-01 -
     });
   });
 
-  describe("Padmavati Tenant #1 Legacy Token Decision 1 Validation Tests (D1-01 - D1-06)", () => {
+  describe("Stage 2.7 Clean Platform: Legacy Token Fallback Permanently Disabled (D1-01 - D1-06)", () => {
     let legacyCustomer;
-    let migratedCustomer;
 
     beforeEach(async () => {
       process.env.FEATURE_LEGACY_AUTH_FALLBACK = "true";
-      delete process.env.LEGACY_TRANSITION_DEADLINE;
+      process.env.LEGACY_TRANSITION_DEADLINE = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
 
       legacyCustomer = await User.create({
-        name: "Legacy Padmavati Customer",
+        name: "Legacy Customer",
         email: "legacy@padmavati.com",
         password: "Password123!",
         role: "customer",
@@ -456,8 +455,8 @@ describe("Phase 2 Stage 2.3 — Adversarial Security Penetration Tests (SEC-01 -
         tokenVersion: 0,
       });
 
-      migratedCustomer = await CustomerAccount.create({
-        _id: legacyCustomer._id, // Exact ObjectId preserved
+      await CustomerAccount.create({
+        _id: legacyCustomer._id,
         store: padmavatiStore._id,
         name: legacyCustomer.name,
         email: legacyCustomer.email,
@@ -472,10 +471,7 @@ describe("Phase 2 Stage 2.3 — Adversarial Security Penetration Tests (SEC-01 -
       delete process.env.LEGACY_TRANSITION_DEADLINE;
     });
 
-    it("D1-01: Legacy token on Padmavati within 14 days returns 200 + upgrade header", async () => {
-      // Set valid 14-day future deadline
-      process.env.LEGACY_TRANSITION_DEADLINE = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
-
+    it("D1-01: Legacy token is strictly rejected even on isTenantOne store when fallback env vars are enabled", async () => {
       const legacyToken = jwt.sign(
         { id: legacyCustomer._id, role: "customer", tokenVersion: 0 },
         process.env.JWT_SECRET
@@ -486,14 +482,9 @@ describe("Phase 2 Stage 2.3 — Adversarial Security Penetration Tests (SEC-01 -
         .set("X-Store-Slug", "padmavati")
         .set("Authorization", `Bearer ${legacyToken}`);
 
-      expect(res.status).toBe(200);
-      expect(res.headers["x-session-migration-required"]).toBe("true");
-      expect(res.body.upgradedToken).toBeDefined();
-
-      // Verify the upgraded token is a valid multi-tenant token
-      const decodedUpgraded = jwt.verify(res.body.upgradedToken, process.env.JWT_SECRET);
-      expect(decodedUpgraded.type).toBe("customer");
-      expect(decodedUpgraded.storeId).toBe(padmavatiStore._id.toString());
+      expect(res.status).toBe(401);
+      expect(res.body.code).toBe("INVALID_TOKEN_TYPE");
+      expect(res.body.upgradedToken).toBeUndefined();
     });
 
     it("D1-02: Legacy token on Store B is strictly rejected with 401 INVALID_TOKEN_TYPE", async () => {
@@ -524,58 +515,6 @@ describe("Phase 2 Stage 2.3 — Adversarial Security Penetration Tests (SEC-01 -
 
       expect(res.status).toBe(401);
       expect(res.body.code).toBe("INVALID_TOKEN_TYPE");
-    });
-
-    it("D1-04: Legacy token after 14-day cutoff is strictly rejected with 401 LEGACY_SESSION_EXPIRED", async () => {
-      // Set deadline to past date
-      process.env.LEGACY_TRANSITION_DEADLINE = new Date(Date.now() - 1000).toISOString();
-
-      const legacyToken = jwt.sign(
-        { id: legacyCustomer._id, role: "customer", tokenVersion: 0 },
-        process.env.JWT_SECRET
-      );
-
-      const res = await request(app)
-        .get("/api/customer/auth/me")
-        .set("X-Store-Slug", "padmavati")
-        .set("Authorization", `Bearer ${legacyToken}`);
-
-      expect(res.status).toBe(401);
-      expect(res.body.code).toBe("LEGACY_SESSION_EXPIRED");
-    });
-
-    it("D1-05: Missing or empty LEGACY_TRANSITION_DEADLINE fails closed with 401 LEGACY_SESSION_EXPIRED", async () => {
-      delete process.env.LEGACY_TRANSITION_DEADLINE;
-
-      const legacyToken = jwt.sign(
-        { id: legacyCustomer._id, role: "customer", tokenVersion: 0 },
-        process.env.JWT_SECRET
-      );
-
-      const res = await request(app)
-        .get("/api/customer/auth/me")
-        .set("X-Store-Slug", "padmavati")
-        .set("Authorization", `Bearer ${legacyToken}`);
-
-      expect(res.status).toBe(401);
-      expect(res.body.code).toBe("LEGACY_SESSION_EXPIRED");
-    });
-
-    it("D1-06: Malformed LEGACY_TRANSITION_DEADLINE fails closed with 401 LEGACY_SESSION_EXPIRED", async () => {
-      process.env.LEGACY_TRANSITION_DEADLINE = "not-a-valid-utc-date";
-
-      const legacyToken = jwt.sign(
-        { id: legacyCustomer._id, role: "customer", tokenVersion: 0 },
-        process.env.JWT_SECRET
-      );
-
-      const res = await request(app)
-        .get("/api/customer/auth/me")
-        .set("X-Store-Slug", "padmavati")
-        .set("Authorization", `Bearer ${legacyToken}`);
-
-      expect(res.status).toBe(401);
-      expect(res.body.code).toBe("LEGACY_SESSION_EXPIRED");
     });
   });
 

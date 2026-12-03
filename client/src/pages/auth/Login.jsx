@@ -1,9 +1,12 @@
 import { useState, useEffect } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
-import { FaPills, FaEnvelope, FaLock, FaEye, FaEyeSlash, FaArrowLeft, FaExclamationCircle } from "react-icons/fa";
+import { FaEnvelope, FaLock, FaEye, FaEyeSlash, FaArrowLeft, FaExclamationCircle, FaShieldAlt, FaBoxOpen, FaLayerGroup } from "react-icons/fa";
 import { login, clearError } from "../../redux/slices/authSlice";
 import toast from "react-hot-toast";
+import PlatformLogo from "../../components/brand/PlatformLogo";
+import { useTenantBrand } from "../../context/TenantBrandContext";
+import { useDocumentTitle } from "../../hooks/useDocumentTitle";
 
 /* ── Reusable inline error message ──────────────────────────── */
 function FieldError({ msg }) {
@@ -17,16 +20,22 @@ function FieldError({ msg }) {
 }
 
 export default function Login() {
-  const dispatch  = useDispatch();
-  const navigate  = useNavigate();
+  useDocumentTitle("Sign In", "platform");
+  const { platform, tenant, refreshTenantConfig } = useTenantBrand();
+  const dispatch = useDispatch();
+  const navigate = useNavigate();
   const { loading, error, user } = useSelector((s) => s.auth);
-  const [form,   setForm]   = useState({ email: "", password: "" });
+  const [authMode, setAuthMode] = useState("customer");
+  const [form, setForm] = useState({ email: "", password: "" });
   const [errors, setErrors] = useState({});
   const [showPw, setShowPw] = useState(false);
 
   useEffect(() => {
-    if (user) navigate(["owner", "staff"].includes(user.role) ? "/admin/dashboard" : "/");
-  }, [user]);
+    if (user) {
+      const isStaff = ["owner", "admin", "manager", "staff"].includes(user.role);
+      navigate(isStaff ? "/admin/dashboard" : "/");
+    }
+  }, [user, navigate]);
 
   useEffect(() => {
     if (error) { toast.error(error); dispatch(clearError()); }
@@ -36,7 +45,7 @@ export default function Login() {
   const validateField = (name, value) => {
     let msg = "";
     if (name === "email") {
-      if (!value.trim())               msg = "Email address is required.";
+      if (!value.trim()) msg = "Email address is required.";
       else if (!/\S+@\S+\.\S+/.test(value)) msg = "Please enter a valid email address.";
     }
     if (name === "password") {
@@ -48,52 +57,68 @@ export default function Login() {
   /* ── Validate all on submit ── */
   const validate = () => {
     const newErrors = {};
-    if (!form.email.trim())               newErrors.email    = "Email address is required.";
+    if (!form.email.trim()) newErrors.email = "Email address is required.";
     else if (!/\S+@\S+\.\S+/.test(form.email)) newErrors.email = "Please enter a valid email address.";
-    if (!form.password)                   newErrors.password = "Password is required.";
+    if (!form.password) newErrors.password = "Password is required.";
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!validate()) return;
-    dispatch(login(form));
+    if (authMode === "customer" && !tenant.isConfigured) {
+      toast.error("Open a pharmacy storefront (?store=<slug> or subdomain) to sign in as a buyer.");
+      return;
+    }
+    const res = await dispatch(
+      login({ ...form, mode: authMode, tenantSlug: tenant.slug || "" })
+    );
+    if (res.meta.requestStatus === "fulfilled") {
+      const targetSlug = res.payload?.resolvedSlug;
+      if (authMode === "staff" && targetSlug && !tenant.isConfigured) {
+        refreshTenantConfig(targetSlug);
+      }
+    }
   };
 
   const inputClass = (field) =>
-    `input pl-10 h-12 text-base transition-all ${
-      errors[field]
-        ? "border-red-400 focus:border-red-500 focus:ring-red-100 bg-red-50/30"
-        : ""
+    `input pl-10 h-12 text-base transition-all ${errors[field]
+      ? "border-red-400 focus:border-red-500 focus:ring-red-100 bg-red-50/30"
+      : ""
     }`;
 
   return (
     <div className="min-h-screen flex flex-col md:grid md:grid-cols-2">
 
       {/* ── Left panel — desktop only ── */}
-      <div className="hidden md:flex bg-gradient-to-br from-primary to-primary-dark items-center justify-center p-12">
-        <div className="text-white max-w-sm">
-          <div className="flex items-center gap-3 mb-8">
-            <div className="w-12 h-12 bg-white/20 rounded-xl flex items-center justify-center">
-              <FaPills className="text-2xl" />
-            </div>
-            <span className="font-bold text-2xl">Padmavati Pharma</span>
+      <div className="hidden md:flex bg-gradient-to-br from-primary via-primary-mid to-primary-dark items-center justify-center p-12 relative overflow-hidden">
+        <div className="absolute -bottom-24 -right-24 w-72 h-72 rounded-full bg-secondary/15 blur-3xl pointer-events-none" />
+        <div className="text-white max-w-md relative">
+          <div className="mb-8">
+            <PlatformLogo size="lg" variant="light" showTagline={true} />
           </div>
-          <h2 className="text-3xl font-bold mb-4">Welcome Back!</h2>
-          <p className="text-blue-100 leading-7 mb-8">
-            Login to access your wholesale account, browse thousands of pharmaceutical products and manage your orders.
+          {tenant.isConfigured && (
+            <div className="inline-flex items-center gap-2 bg-white/10 border border-white/15 rounded-full px-3 py-1 text-xs font-semibold text-teal-200 mb-4">
+              Connected Pharmacy: {tenant.name}
+            </div>
+          )}
+          <h2 className="text-3xl font-bold mb-3 tracking-tight">Welcome back to {platform.name}</h2>
+          <p className="text-slate-300 leading-7 mb-8 text-sm">
+            Sign in to access your pharmacy portal, manage wholesale procurement, or track fulfillment workflows across connected storefronts.
           </p>
           {[
-            ["🔒", "Secure Access",    "Bank-grade encrypted login"],
-            ["📦", "Order Management", "Track all your orders"],
-            ["💰", "Exclusive Pricing","Access wholesale prices"],
-          ].map(([icon, title, desc]) => (
-            <div key={title} className="flex items-start gap-3 mb-5">
-              <div className="w-10 h-10 bg-white/10 rounded-lg flex items-center justify-center text-lg flex-shrink-0">{icon}</div>
+            { icon: FaShieldAlt, title: "Isolated Tenant Security", desc: "Role-scoped session and account controls" },
+            { icon: FaBoxOpen, title: "Real-Time Fulfillment", desc: "End-to-end order lifecycle visibility" },
+            { icon: FaLayerGroup, title: platform.suite.manage.name, desc: platform.suite.manage.description },
+          ].map(({ icon: Icon, title, desc }) => (
+            <div key={title} className="flex items-start gap-3.5 mb-5">
+              <div className="w-10 h-10 bg-white/10 border border-white/10 rounded-xl flex items-center justify-center flex-shrink-0">
+                <Icon className="text-accent-bright text-sm" />
+              </div>
               <div>
-                <p className="font-semibold">{title}</p>
-                <p className="text-blue-200 text-sm">{desc}</p>
+                <p className="font-semibold text-sm text-white">{title}</p>
+                <p className="text-slate-300 text-xs mt-0.5">{desc}</p>
               </div>
             </div>
           ))}
@@ -101,34 +126,62 @@ export default function Login() {
       </div>
 
       {/* ── Right panel ── */}
-      <div className="flex-1 flex flex-col bg-gray-50">
+      <div className="flex-1 flex flex-col bg-slate-50">
 
         {/* Mobile top bar */}
         <div className="md:hidden flex items-center justify-between px-4 pt-5 pb-2">
-          <Link to="/" className="flex items-center gap-1.5 text-gray-500 text-sm hover:text-primary transition-colors">
-            <FaArrowLeft className="text-xs" /> Home
+          <Link to="/" className="flex items-center gap-1.5 text-slate-500 text-sm hover:text-primary transition-colors">
+            <FaArrowLeft className="text-xs" /> Storefront
           </Link>
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 bg-primary rounded-lg flex items-center justify-center">
-              <FaPills className="text-white text-xs" />
-            </div>
-            <span className="font-bold text-sm text-primary">Padmavati Pharma</span>
-          </div>
+          <PlatformLogo size="xs" variant="dark" />
         </div>
 
         {/* Form area */}
         <div className="flex-1 flex items-center justify-center px-4 py-6 sm:px-8 sm:py-10">
           <div className="w-full max-w-sm">
 
-            <div className="mb-6">
-              <h1 className="text-2xl sm:text-3xl font-bold text-gray-800 leading-tight">Sign In</h1>
-              <p className="text-gray-500 text-sm mt-1">Enter your credentials to access your account</p>
+            <div className="mb-5">
+              <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 leading-tight">Sign In</h1>
+              <p className="text-slate-500 text-sm mt-1">
+                {tenant.isConfigured
+                  ? `Access ${tenant.name} portal or pharmacy workspace`
+                  : "Sign in as Pharmacy Staff or open a pharmacy storefront"}
+              </p>
             </div>
+
+            {/* Role mode toggle */}
+            <div className="grid grid-cols-2 gap-1.5 bg-slate-200/70 p-1 rounded-xl mb-4">
+              {[
+                ["customer", "Buyer Account"],
+                ["staff", "Pharmacy Staff"],
+              ].map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setAuthMode(id)}
+                  className={`min-h-0 py-2 rounded-lg text-xs font-semibold transition-all ${
+                    authMode === id
+                      ? "bg-white text-primary shadow-saas-sm"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {authMode === "customer" && !tenant.isConfigured && (
+              <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                No active pharmacy storefront selected. Open a pharmacy subdomain or use{" "}
+                <span className="font-mono font-semibold">?store=&lt;slug&gt;</span> for buyer sign-in, or switch to{" "}
+                <strong>Pharmacy Staff</strong>.
+              </div>
+            )}
 
             <form
               onSubmit={handleSubmit}
               noValidate
-              className="bg-white rounded-2xl border border-gray-100 shadow-sm px-5 py-6 sm:px-7 sm:py-8 space-y-5"
+              className="card px-5 py-6 sm:px-7 sm:py-8 space-y-5"
             >
               {/* Email */}
               <div>

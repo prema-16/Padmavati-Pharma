@@ -1,5 +1,5 @@
 /**
- * Winston structured logger for Padmavati Pharma backend.
+ * Winston structured logger for Veyora Multi-Tenant backend.
  *
  * - production  : JSON format → stdout/stderr only (no file transports)
  * - development : colorized human-readable printf format → console

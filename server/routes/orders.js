@@ -1,6 +1,12 @@
 const router = require("express").Router();
 const ctrl = require("../controllers/orderController");
-const { protect, authorize } = require("../middleware/auth");
+const { requireTenantContext } = require("../middleware/tenantContext");
+const {
+  protectCustomer,
+  protectStaff,
+  protectCustomerOrStaff,
+  requirePermission,
+} = require("../middleware/auth");
 const validate = require("../middleware/validate");
 const idempotency = require("../middleware/idempotency");
 const {
@@ -8,14 +14,16 @@ const {
   validateUpdateOrderStatus,
 } = require("../middleware/validators/order.validators");
 
-router.use(protect);
-router.post("/", idempotency("POST:/api/orders"), validatePlaceOrder, validate, ctrl.placeOrder);
-router.get("/", ctrl.getMyOrders);
-router.get("/:id", ctrl.getOrder);
-router.put("/:id/cancel", ctrl.cancelOrder);
+router.use(requireTenantContext);
 
-// Admin
-router.get("/admin/all", authorize("owner", "staff"), ctrl.getAllOrders);
-router.put("/admin/:id/status", authorize("owner", "staff"), validateUpdateOrderStatus, validate, ctrl.updateOrderStatus);
+// Admin / staff management endpoints (must appear before /:id)
+router.get("/admin/all", protectStaff, requirePermission("orders:read"), ctrl.getAllOrders);
+router.put("/admin/:id/status", protectStaff, requirePermission("orders:manage"), validateUpdateOrderStatus, validate, ctrl.updateOrderStatus);
+
+// Customer ordering lifecycle
+router.post("/", protectCustomer, validatePlaceOrder, validate, idempotency("POST:/api/orders"), ctrl.placeOrder);
+router.get("/", protectCustomer, ctrl.getMyOrders);
+router.get("/:id", protectCustomerOrStaff, ctrl.getOrder);
+router.put("/:id/cancel", protectCustomer, ctrl.cancelOrder);
 
 module.exports = router;

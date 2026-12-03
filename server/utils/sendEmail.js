@@ -1,7 +1,7 @@
 const nodemailer = require("nodemailer");
 const logger = require("./logger");
 
-const sendEmail = async ({ to, subject, html }) => {
+const sendEmail = async ({ to, subject, html, fromName }) => {
   const transporter = nodemailer.createTransport({
     host: process.env.EMAIL_HOST || "smtp.gmail.com",
     port: parseInt(process.env.EMAIL_PORT) || 587,
@@ -25,8 +25,9 @@ const sendEmail = async ({ to, subject, html }) => {
     recipient: to,
   });
 
+  const senderLabel = fromName || process.env.APP_NAME || "Veyora";
   const info = await transporter.sendMail({
-    from: `"${process.env.APP_NAME || "Padmavati Pharma"}" <${process.env.EMAIL_USER}>`,
+    from: `"${senderLabel}" <${process.env.EMAIL_USER || "noreply@veyora.local"}>`,
     to,
     subject,
     html,

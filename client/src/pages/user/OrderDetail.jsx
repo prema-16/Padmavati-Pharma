@@ -1,25 +1,34 @@
 import { imgUrl } from "../../services/imageHelper";
 import { useState, useEffect } from "react";
-import { useParams, useNavigate } from "react-router-dom";
-import { FaArrowLeft } from "react-icons/fa";
+import { useParams, Link } from "react-router-dom";
+import { FaCheck, FaPills, FaBoxOpen, FaPauseCircle } from "react-icons/fa";
 import api from "../../services/api";
 import Spinner from "../../components/common/Spinner";
+import EmptyState from "../../components/common/EmptyState";
+import PageHeader from "../../components/ui/PageHeader";
+import StatusBadge from "../../components/ui/StatusBadge";
+import { useDocumentTitle } from "../../hooks/useDocumentTitle";
+import { useTenantBrand } from "../../context/TenantBrandContext";
 import toast from "react-hot-toast";
 
-const STEPS = ["Pending","Confirmed","Packed","Shipped","Delivered"];
-const STATUS_BG = { Pending:"bg-yellow-100 text-yellow-700", Confirmed:"bg-blue-100 text-blue-700", Packed:"bg-indigo-100 text-indigo-700", Shipped:"bg-cyan-100 text-cyan-700", Delivered:"bg-green-100 text-green-700", Cancelled:"bg-red-100 text-red-600" };
+const STEPS = ["Pending", "Confirmed", "Packed", "Shipped", "Delivered"];
 
 export default function OrderDetail() {
   const { id } = useParams();
-  const navigate = useNavigate();
+  const { platform, tenant } = useTenantBrand();
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(true);
   const [cancelling, setCancelling] = useState(false);
   const [reason, setReason] = useState("");
   const [showCancel, setShowCancel] = useState(false);
 
+  useDocumentTitle(order?.orderNumber ? `Order ${order.orderNumber}` : "Order Details", "store");
+
   useEffect(() => {
-    api.get(`/orders/${id}`).then(r => setOrder(r.data.order)).finally(() => setLoading(false));
+    api
+      .get(`/orders/${id}`)
+      .then((r) => setOrder(r.data.order))
+      .finally(() => setLoading(false));
   }, [id]);
 
   const handleCancel = async () => {
@@ -29,153 +38,247 @@ export default function OrderDetail() {
       setOrder(r.data.order);
       setShowCancel(false);
       toast.success("Order cancelled");
-    } catch (err) { toast.error(err.response?.data?.message || "Failed"); }
-    finally { setCancelling(false); }
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed");
+    } finally {
+      setCancelling(false);
+    }
   };
 
   if (loading) return <Spinner />;
-  if (!order) return <div className="text-center py-20 text-gray-400">Order not found</div>;
+
+  const storeEyebrow = tenant.isConfigured ? tenant.name : platform.suite.store.name;
+
+  if (!order) {
+    return (
+      <div className="max-w-3xl mx-auto px-4 py-12">
+        <EmptyState
+          icon={FaBoxOpen}
+          suiteTag={storeEyebrow}
+          title="Order not found"
+          description="We could not locate this order under your account."
+          action={
+            <Link to="/my-orders" className="btn-outline">
+              Back to My Orders
+            </Link>
+          }
+        />
+      </div>
+    );
+  }
 
   const currentIdx = STEPS.indexOf(order.status);
   const cancelled = order.status === "Cancelled";
 
   return (
-    <div className="max-w-2xl mx-auto px-3 sm:px-6 py-4 sm:py-8">
-      {/* Header */}
-      <div className="flex items-center gap-3 mb-5">
-        <button onClick={() => navigate(-1)} className="w-9 h-9 flex items-center justify-center rounded-xl bg-gray-100 text-gray-600">
-          <FaArrowLeft className="text-sm" />
-        </button>
-        <div>
-          <h1 className="text-lg sm:text-xl font-bold leading-tight">Order Details</h1>
-          <p className="text-xs text-gray-400">{order.orderNumber}</p>
-        </div>
-        <span className={`ml-auto text-xs font-bold px-3 py-1.5 rounded-full ${STATUS_BG[order.status] || "bg-gray-100 text-gray-600"}`}>
-          {order.status}
-        </span>
-      </div>
+    <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10">
+      <PageHeader
+        eyebrow={storeEyebrow}
+        title="Order Details"
+        subtitle={`${order.orderNumber || order._id} · Placed ${new Date(order.createdAt).toLocaleDateString("en-IN")}`}
+        backTo="/my-orders"
+        backLabel="My Orders"
+        actions={<StatusBadge status={order.status} />}
+      />
 
-      {/* Status Stepper */}
-      {!cancelled ? (
-        <div className="bg-white border border-gray-100 rounded-2xl p-5 mb-4 shadow-sm">
-          <div className="flex items-center justify-between">
-            {STEPS.map((step, idx) => {
-              const done = idx < currentIdx;
-              const active = idx === currentIdx;
-              return (
-                <div key={step} className={`flex-1 flex flex-col items-center relative
-                  ${idx < STEPS.length - 1 ? "after:content-[''] after:absolute after:top-3.5 after:left-[55%] after:w-[calc(100%-10px)] after:h-0.5 " + (done ? "after:bg-green-400" : "after:bg-gray-200") : ""}`}>
-                  <div className={`relative z-10 w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold border-2 transition-all mb-1
-                    ${done ? "bg-green-500 border-green-500 text-white"
-                    : active ? "border-primary text-primary bg-white shadow shadow-primary/30"
-                    : "border-gray-200 text-gray-300 bg-white"}`}>
-                    {done ? "✓" : idx + 1}
+      <div className="space-y-4">
+        {/* Status Stepper or Cancelled Notice */}
+        {!cancelled ? (
+          <div className="card p-5">
+            <div className="flex items-center justify-between">
+              {STEPS.map((step, idx) => {
+                const done = idx < currentIdx;
+                const active = idx === currentIdx;
+                return (
+                  <div
+                    key={step}
+                    className={`flex-1 flex flex-col items-center relative ${
+                      idx < STEPS.length - 1
+                        ? "after:content-[''] after:absolute after:top-3.5 after:left-[55%] after:w-[calc(100%-10px)] after:h-0.5 " +
+                          (done ? "after:bg-secondary" : "after:bg-slate-200")
+                        : ""
+                    }`}
+                  >
+                    <div
+                      className={`relative z-10 w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold border-2 transition-all mb-1.5 tabular-nums ${
+                        done
+                          ? "bg-secondary border-secondary text-white"
+                          : active
+                          ? "border-primary text-primary bg-white shadow-saas-sm"
+                          : "border-slate-200 text-slate-400 bg-white"
+                      }`}
+                    >
+                      {done ? <FaCheck className="text-[10px]" /> : idx + 1}
+                    </div>
+                    <p
+                      className={`text-[10px] sm:text-xs font-semibold text-center ${
+                        done || active ? "text-slate-900" : "text-slate-400"
+                      }`}
+                    >
+                      {step}
+                    </p>
                   </div>
-                  <p className={`text-[10px] font-semibold text-center ${done || active ? "text-gray-700" : "text-gray-400"}`}>{step}</p>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
+            {order.trackingNumber && (
+              <div className="mt-4 bg-primary-light/70 border border-primary/15 rounded-lg px-3.5 py-2.5 text-xs text-primary flex items-center gap-2">
+                <FaBoxOpen className="text-secondary flex-shrink-0" />
+                <span>
+                  Tracking Reference: <strong className="font-mono">{order.trackingNumber}</strong>
+                </span>
+              </div>
+            )}
           </div>
-          {order.trackingNumber && (
-            <div className="mt-4 bg-blue-50 rounded-xl px-3 py-2 text-xs text-blue-700">
-              🚚 Tracking: <strong>{order.trackingNumber}</strong>
-            </div>
-          )}
-        </div>
-      ) : (
-        <div className="bg-red-50 border border-red-100 rounded-2xl p-4 mb-4 text-sm text-red-600">
-          🚫 Order Cancelled{order.cancelReason ? ` — ${order.cancelReason}` : ""}
-        </div>
-      )}
+        ) : (
+          <div className="card bg-red-50/70 border-red-200 p-4 text-sm text-red-700 flex items-center gap-2.5">
+            <FaPauseCircle className="flex-shrink-0 text-red-600" />
+            <span>
+              Order Cancelled{order.cancelReason ? ` — ${order.cancelReason}` : ""}
+            </span>
+          </div>
+        )}
 
-      {/* Order Items */}
-      <div className="bg-white border border-gray-100 rounded-2xl overflow-hidden shadow-sm mb-4">
-        <p className="font-bold text-sm px-4 py-3 border-b border-gray-100">Order Items</p>
-        <div className="divide-y divide-gray-50">
-          {order.items.map((item) => (
-            <div key={item._id} className="flex items-center gap-3 px-4 py-3">
-              <div className="w-12 h-12 rounded-xl bg-gray-50 flex-shrink-0 flex items-center justify-center overflow-hidden">
-                {item.product?.image ? <img src={imgUrl(item.product.image)} className="w-full h-full object-contain p-0.5" alt="" /> : <span>💊</span>}
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="font-medium text-sm line-clamp-1">{item.product?.name || "N/A"}</p>
-                <p className="text-xs text-gray-400">Qty: {item.quantity} × ₹{item.price?.toFixed(0)}</p>
-              </div>
-              <p className="font-bold text-primary text-sm">₹{item.total?.toFixed(0)}</p>
-            </div>
-          ))}
-        </div>
-        <div className="bg-gray-50 px-4 py-3 text-right space-y-1">
-          <p className="text-xs text-gray-500">Subtotal ₹{order.subtotal?.toFixed(0)} + GST ₹{order.gstAmount?.toFixed(0)}</p>
-          <p className="font-bold text-base text-primary">Total: ₹{order.totalPrice?.toFixed(0)}</p>
-        </div>
-      </div>
-
-      {/* Shipping + Payment */}
-      <div className="grid grid-cols-2 gap-3 mb-4">
-        <div className="bg-white border border-gray-100 rounded-2xl p-4 shadow-sm">
-          <p className="font-bold text-xs text-gray-500 uppercase mb-2">Ship To</p>
-          {order.shippingAddress && (
-            <div className="text-xs text-gray-600 leading-5 space-y-0.5">
-              <p className="font-semibold text-sm text-gray-800">{order.shippingAddress.companyName}</p>
-              <p>{order.shippingAddress.contactPerson}</p>
-              <p>📞 {order.shippingAddress.phone}</p>
-              <p className="text-gray-400">{order.shippingAddress.city}, {order.shippingAddress.state}</p>
-            </div>
-          )}
-        </div>
-        <div className="bg-white border border-gray-100 rounded-2xl p-4 shadow-sm">
-          <p className="font-bold text-xs text-gray-500 uppercase mb-2">Payment</p>
-          <p className="font-semibold text-sm text-gray-800">{order.paymentMethod}</p>
-          <span className={`text-xs font-bold px-2 py-0.5 rounded-full mt-1 inline-block ${order.paymentStatus==="Paid"?"bg-green-100 text-green-700":"bg-yellow-100 text-yellow-700"}`}>
-            {order.paymentStatus}
-          </span>
-          <p className="text-xs text-gray-400 mt-2">{new Date(order.createdAt).toLocaleDateString("en-IN")}</p>
-        </div>
-      </div>
-
-      {/* Status History */}
-      {order.statusHistory?.length > 0 && (
-        <div className="bg-white border border-gray-100 rounded-2xl p-4 shadow-sm mb-4">
-          <p className="font-bold text-sm mb-3">Activity</p>
-          <div className="space-y-3">
-            {[...order.statusHistory].reverse().map((h, i) => (
-              <div key={i} className="flex items-start gap-3">
-                <div className="w-6 h-6 bg-primary/10 rounded-full flex items-center justify-center flex-shrink-0 text-primary text-xs mt-0.5">✓</div>
-                <div>
-                  <p className="font-semibold text-sm">{h.status}</p>
-                  {h.notes && <p className="text-xs text-gray-400">{h.notes}</p>}
-                  <p className="text-xs text-gray-300">{new Date(h.timestamp).toLocaleString("en-IN")}</p>
+        {/* Order Items */}
+        <div className="card overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+            <p className="font-bold text-sm text-slate-900">Line Items</p>
+            <span className="text-xs text-slate-500 tabular-nums">
+              {order.items?.length || 0} item(s)
+            </span>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {order.items.map((item) => (
+              <div key={item._id} className="flex items-center gap-3.5 px-5 py-3.5">
+                <div className="w-12 h-12 rounded-lg bg-slate-50 border border-slate-200/80 flex-shrink-0 flex items-center justify-center overflow-hidden">
+                  {item.product?.image ? (
+                    <img src={imgUrl(item.product.image)} className="w-full h-full object-contain p-1" alt="" />
+                  ) : (
+                    <FaPills className="text-slate-300 text-sm" />
+                  )}
                 </div>
+                <div className="flex-1 min-w-0">
+                  <p className="font-semibold text-sm text-slate-900 truncate">
+                    {item.product?.name || "Catalog Item"}
+                  </p>
+                  <p className="text-xs text-slate-500 tabular-nums">
+                    Qty {item.quantity} × ₹{item.price?.toFixed(0)}
+                  </p>
+                </div>
+                <p className="font-bold text-primary text-sm tabular-nums">
+                  ₹{item.total?.toFixed(0)}
+                </p>
               </div>
             ))}
           </div>
+          <div className="bg-slate-50 border-t border-slate-100 px-5 py-3.5 text-right space-y-1 tabular-nums">
+            <p className="text-xs text-slate-500">
+              Subtotal ₹{order.subtotal?.toFixed(0)} + GST ₹{order.gstAmount?.toFixed(0)}
+            </p>
+            <p className="font-bold text-base text-primary">Total: ₹{order.totalPrice?.toFixed(0)}</p>
+          </div>
         </div>
-      )}
 
-      {/* Cancel button */}
-      {["Pending","Confirmed"].includes(order.status) && (
-        <div className="bg-white border border-gray-100 rounded-2xl p-4 shadow-sm">
-          {!showCancel ? (
-            <button onClick={() => setShowCancel(true)} className="w-full py-3 border-2 border-red-200 text-red-500 rounded-xl font-semibold text-sm hover:bg-red-50 transition-all">
-              Cancel Order
-            </button>
-          ) : (
-            <div className="space-y-3">
-              <textarea value={reason} onChange={e=>setReason(e.target.value)} className="input text-sm" rows="2" placeholder="Reason (optional)" />
-              <div className="flex gap-2">
-                <button onClick={handleCancel} disabled={cancelling}
-                  className="flex-1 py-3 bg-red-500 text-white rounded-xl font-semibold text-sm disabled:opacity-60">
-                  {cancelling ? "Cancelling..." : "Confirm Cancel"}
-                </button>
-                <button onClick={() => setShowCancel(false)} className="flex-1 py-3 bg-gray-100 text-gray-600 rounded-xl font-semibold text-sm">
-                  Keep Order
-                </button>
+        {/* Shipping + Payment */}
+        <div className="grid sm:grid-cols-2 gap-4">
+          <div className="card p-5">
+            <p className="font-bold text-xs text-slate-500 uppercase tracking-wider mb-2.5">
+              Ship To
+            </p>
+            {order.shippingAddress && (
+              <div className="text-xs text-slate-600 leading-5 space-y-1">
+                <p className="font-bold text-sm text-slate-900">
+                  {order.shippingAddress.companyName}
+                </p>
+                <p>{order.shippingAddress.contactPerson}</p>
+                <p className="tabular-nums">Phone: {order.shippingAddress.phone}</p>
+                {order.shippingAddress.street && <p>{order.shippingAddress.street}</p>}
+                <p className="text-slate-500">
+                  {order.shippingAddress.city}, {order.shippingAddress.state}{" "}
+                  {order.shippingAddress.zipCode}
+                </p>
               </div>
-            </div>
-          )}
+            )}
+          </div>
+
+          <div className="card p-5">
+            <p className="font-bold text-xs text-slate-500 uppercase tracking-wider mb-2.5">
+              Payment
+            </p>
+            <p className="font-bold text-sm text-slate-900 mb-2">{order.paymentMethod}</p>
+            <StatusBadge status={order.paymentStatus || "Pending"} />
+            <p className="text-xs text-slate-400 mt-3 tabular-nums">
+              Recorded {new Date(order.createdAt).toLocaleDateString("en-IN")}
+            </p>
+          </div>
         </div>
-      )}
+
+        {/* Activity Timeline */}
+        {order.statusHistory?.length > 0 && (
+          <div className="card p-5">
+            <p className="font-bold text-sm text-slate-900 mb-4">Fulfillment Activity</p>
+            <div className="space-y-3">
+              {[...order.statusHistory].reverse().map((h, i) => (
+                <div key={i} className="flex items-start gap-3">
+                  <div className="w-6 h-6 bg-secondary-light border border-secondary/20 rounded-full flex items-center justify-center flex-shrink-0 text-secondary-dark mt-0.5">
+                    <FaCheck className="text-[10px]" />
+                  </div>
+                  <div>
+                    <p className="font-semibold text-sm text-slate-900">{h.status}</p>
+                    {h.notes && <p className="text-xs text-slate-500">{h.notes}</p>}
+                    <p className="text-xs text-slate-400 tabular-nums mt-0.5">
+                      {new Date(h.timestamp).toLocaleString("en-IN")}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Cancel Option */}
+        {["Pending", "Confirmed"].includes(order.status) && (
+          <div className="card p-5">
+            {!showCancel ? (
+              <button
+                type="button"
+                onClick={() => setShowCancel(true)}
+                className="w-full py-2.5 border border-red-200 text-red-600 rounded-lg font-semibold text-sm hover:bg-red-50 transition-colors"
+              >
+                Cancel Order
+              </button>
+            ) : (
+              <div className="space-y-3">
+                <label className="label text-xs">Cancellation Reason (optional)</label>
+                <textarea
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  className="input text-sm"
+                  rows="2"
+                  placeholder="Optional explanation for cancellation..."
+                />
+                <div className="flex gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleCancel}
+                    disabled={cancelling}
+                    className="btn-danger flex-1 justify-center disabled:opacity-60"
+                  >
+                    {cancelling ? "Cancelling..." : "Confirm Cancel"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowCancel(false)}
+                    className="btn-outline flex-1 justify-center"
+                  >
+                    Keep Order
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

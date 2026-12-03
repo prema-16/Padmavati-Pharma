@@ -1,39 +1,78 @@
-import { FaShieldAlt, FaHeartbeat, FaHandshake, FaRocket, FaEye, FaFlag } from "react-icons/fa";
+import { FaShieldAlt, FaLayerGroup, FaStore, FaChartLine, FaCheckCircle, FaLock } from "react-icons/fa";
+import { useTenantBrand } from "../context/TenantBrandContext";
+import { useDocumentTitle } from "../hooks/useDocumentTitle";
+import { Link } from "react-router-dom";
 
 export default function About() {
+  const { platform, tenant } = useTenantBrand();
+  useDocumentTitle(tenant.isConfigured ? "About Store" : "Architecture", tenant.isConfigured ? "store" : "platform");
+
   return (
-    <div>
-      <div className="bg-gradient-to-r from-primary to-primary-dark text-white py-16"><div className="max-w-7xl mx-auto px-6"><h1 className="text-4xl font-bold mb-2">About Padmavati Pharma</h1><p className="text-blue-100">Trusted pharmaceutical distributor since 2024</p></div></div>
-      <div className="max-w-7xl mx-auto px-6 py-16">
-        <div className="grid md:grid-cols-2 gap-16 items-center mb-16">
-          <div>
-            <span className="badge-primary mb-4 inline-block">Our Story</span>
-            <h2 className="text-3xl font-bold mb-4">Trusted Partner for Healthcare Professionals</h2>
-            <p className="text-gray-500 leading-7 mb-4">Founded in 2024, Padmavati Pharma has grown from a small regional distributor to one of India's most trusted pharmaceutical wholesale companies. We supply quality medicines and healthcare products to over 1,000 pharmacies, clinics, hospitals and medical stores across the country.</p>
-            <p className="text-gray-500 leading-7">Our commitment to authenticity, competitive pricing and reliable delivery has made us the preferred choice for healthcare professionals across India.</p>
-            <div className="grid grid-cols-2 gap-4 mt-8">
-              {[{icon:FaShieldAlt,t:"Integrity",d:"100% genuine products"},{icon:FaHeartbeat,t:"Quality",d:"WHO-GMP certified"},{icon:FaHandshake,t:"Partnership",d:"Long-term trust"},{icon:FaRocket,t:"Innovation",d:"Digital-first approach"}].map(v=>(
-                <div key={v.t} className="bg-primary/5 rounded-xl p-4">
-                  <v.icon className="text-primary text-xl mb-2" />
-                  <h4 className="font-semibold mb-1">{v.t}</h4>
-                  <p className="text-xs text-gray-400">{v.d}</p>
-                </div>
-              ))}
-            </div>
+    <div className="bg-white">
+      <div className="bg-primary-dark bg-architectural-grid text-white py-14 sm:py-20">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6">
+          <p className="text-xs font-bold uppercase tracking-wider text-accent-bright mb-2">
+            {tenant.isConfigured ? platform.suite.store.name : platform.name}
+          </p>
+          <h1 className="text-3xl sm:text-5xl font-bold tracking-tight mb-3">
+            {tenant.isConfigured ? `About ${tenant.name}` : `Platform Architecture`}
+          </h1>
+          <p className="text-slate-300 text-sm sm:text-lg max-w-2xl">
+            {tenant.isConfigured ? tenant.tagline : platform.shortDescription}
+          </p>
+        </div>
+      </div>
+
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-14 sm:py-20 space-y-16">
+        <div className="grid lg:grid-cols-2 gap-12 items-start">
+          <div className="space-y-5">
+            <span className="badge-info">
+              {tenant.isConfigured ? "Independent Tenant Storefront" : "Multi-Tenant SaaS Design"}
+            </span>
+            <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+              {tenant.isConfigured
+                ? `Dedicated Digital Storefront for ${tenant.name}`
+                : `Separation between platform infrastructure and individual pharmacy brands`}
+            </h2>
+            <p className="text-slate-600 leading-7 text-sm sm:text-base">
+              {tenant.isConfigured
+                ? `${tenant.name} uses ${platform.suite.store.name} to deliver wholesale product discovery, GST-itemized cart workflows, and transparent fulfillment updates directly to licensed buyers.`
+                : `${platform.name} cleanly separates platform administration (${platform.suite.control.name}), pharmacy team operations (${platform.suite.manage.name}), and buyer storefronts (${platform.suite.store.name}).`}
+            </p>
+            <p className="text-slate-500 leading-7 text-sm sm:text-base">
+              Every pharmacy starts isolated—preserving its own logo, colors, drug license credentials, inventory catalog, and buyer relationships.
+            </p>
           </div>
-          <div className="grid grid-cols-2 gap-4">
-            {[["1,000+","Clients Served","🏥"],["600+","Products","💊"],["100+","Daily Deliveries","🚚"],["98%","Satisfaction","⭐"]].map(([v,l,e])=>(
-              <div key={l} className="bg-white border border-gray-100 rounded-2xl p-6 shadow-sm text-center">
-                <div className="text-3xl mb-2">{e}</div>
-                <p className="text-2xl font-bold text-primary">{v}</p>
-                <p className="text-gray-500 text-sm">{l}</p>
+
+          <div className="grid sm:grid-cols-2 gap-4">
+            {[
+              { icon: FaStore, title: platform.suite.store.name, desc: platform.suite.store.description },
+              { icon: FaChartLine, title: platform.suite.manage.name, desc: platform.suite.manage.description },
+              { icon: FaShieldAlt, title: platform.suite.control.name, desc: platform.suite.control.description },
+              { icon: FaLock, title: "Fail-Closed Tenant Guard", desc: "Suspended, archived, or unverified tenants never expose active branding." },
+            ].map(({ icon: Icon, title, desc }) => (
+              <div key={title} className="bg-slate-50 border border-slate-200/80 rounded-xl p-5">
+                <Icon className="text-secondary text-lg mb-2.5" />
+                <h3 className="font-bold text-slate-900 text-sm mb-1">{title}</h3>
+                <p className="text-xs text-slate-500 leading-relaxed">{desc}</p>
               </div>
             ))}
           </div>
         </div>
-        <div className="bg-gradient-to-r from-primary/5 to-blue-50 rounded-3xl p-10 grid md:grid-cols-2 gap-10">
-          <div><h3 className="font-bold text-xl mb-3 flex items-center gap-2"><FaEye className="text-primary" /> Our Mission</h3><p className="text-gray-500 leading-7">To make quality pharmaceutical products accessible and affordable to every healthcare provider in India, ensuring the end patient receives authentic medicines that improve their health and wellbeing.</p></div>
-          <div><h3 className="font-bold text-xl mb-3 flex items-center gap-2"><FaFlag className="text-green-500" /> Our Vision</h3><p className="text-gray-500 leading-7">To become India's most trusted and technology-driven pharmaceutical distributor, leveraging digital innovation to build a transparent, efficient and patient-centric supply chain.</p></div>
+
+        <div className="bg-primary-light/60 border border-primary/10 rounded-2xl p-8 sm:p-10 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+          <div className="max-w-xl">
+            <h3 className="font-bold text-xl text-primary mb-2 flex items-center gap-2">
+              <FaLayerGroup className="text-secondary" /> Clean Multi-Tenant Foundation
+            </h3>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              Security validation prevents cross-tenant localStorage leakage and enforces server-verified super-admin boundaries on all platform operations.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-3 flex-shrink-0">
+            <Link to="/products" className="btn-primary">Browse Catalog</Link>
+            <Link to="/contact" className="btn-outline">Partner Inquiry</Link>
+          </div>
         </div>
       </div>
     </div>

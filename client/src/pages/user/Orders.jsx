@@ -1,20 +1,18 @@
 import { imgUrl } from "../../services/imageHelper";
 import { useState, useEffect } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { FaArrowLeft, FaChevronRight } from "react-icons/fa";
+import { FaChevronRight, FaBoxOpen, FaPills, FaPlus } from "react-icons/fa";
 import api from "../../services/api";
 import Spinner from "../../components/common/Spinner";
-
-const STATUS_COLORS = {
-  Pending:   "bg-yellow-100 text-yellow-700",
-  Confirmed: "bg-blue-100 text-blue-700",
-  Packed:    "bg-indigo-100 text-indigo-700",
-  Shipped:   "bg-cyan-100 text-cyan-700",
-  Delivered: "bg-green-100 text-green-700",
-  Cancelled: "bg-red-100 text-red-600",
-};
+import EmptyState from "../../components/common/EmptyState";
+import PageHeader from "../../components/ui/PageHeader";
+import StatusBadge from "../../components/ui/StatusBadge";
+import { useDocumentTitle } from "../../hooks/useDocumentTitle";
+import { useTenantBrand } from "../../context/TenantBrandContext";
 
 export default function Orders() {
+  useDocumentTitle("My Orders", "store");
+  const { platform, tenant } = useTenantBrand();
   const navigate = useNavigate();
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -23,80 +21,111 @@ export default function Orders() {
 
   useEffect(() => {
     setLoading(true);
-    api.get(`/orders?page=${page}`).then((r) => {
-      setOrders(r.data.orders);
-      setTotalPages(r.data.totalPages || 1);
-    }).finally(() => setLoading(false));
+    api
+      .get(`/orders?page=${page}`)
+      .then((r) => {
+        setOrders(r.data.orders || []);
+        setTotalPages(r.data.totalPages || 1);
+      })
+      .finally(() => setLoading(false));
   }, [page]);
 
   if (loading) return <Spinner />;
 
+  const storeEyebrow = tenant.isConfigured ? tenant.name : platform.suite.store.name;
+
   return (
-    <div className="max-w-2xl mx-auto px-3 sm:px-6 py-4 sm:py-8">
-      {/* Header */}
-      <div className="flex items-center gap-3 mb-5">
-        <button onClick={() => navigate(-1)} className="w-9 h-9 flex items-center justify-center rounded-xl bg-gray-100 text-gray-600 sm:hidden">
-          <FaArrowLeft className="text-sm" />
-        </button>
-        <h1 className="text-xl sm:text-2xl font-bold">My Orders</h1>
-        <Link to="/products" className="ml-auto btn-primary py-2 text-xs sm:text-sm px-3 sm:px-5">+ Order</Link>
-      </div>
+    <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10">
+      <PageHeader
+        eyebrow={storeEyebrow}
+        title="My Orders"
+        subtitle="Track submitted wholesale orders and fulfillment progress"
+        backTo="/products"
+        backLabel="Catalog"
+        actions={
+          <Link to="/products" className="btn-storefront py-2 px-4 text-xs sm:text-sm">
+            <FaPlus className="text-[11px]" /> New Order
+          </Link>
+        }
+      />
 
       {orders.length === 0 ? (
-        <div className="text-center py-20">
-          <div className="text-7xl mb-5 opacity-20">📦</div>
-          <h3 className="text-gray-500 font-semibold text-lg mb-2">No Orders Yet</h3>
-          <p className="text-gray-400 text-sm mb-6">You haven't placed any orders.</p>
-          <Link to="/products" className="btn-primary inline-flex">Shop Now</Link>
-        </div>
+        <EmptyState
+          icon={FaBoxOpen}
+          suiteTag={storeEyebrow}
+          title="No orders yet"
+          description="Submitted pharmacy orders and fulfillment statuses will appear here."
+          action={
+            <Link to="/products" className="btn-storefront inline-flex">
+              Browse Catalog
+            </Link>
+          }
+        />
       ) : (
-        <div className="space-y-3">
+        <div className="space-y-3.5">
           {orders.map((order) => (
-            <div key={order._id} onClick={() => navigate(`/orders/${order._id}`)}
-              className="bg-white border border-gray-100 rounded-2xl p-4 shadow-sm active:scale-[0.99] transition-all cursor-pointer">
+            <div
+              key={order._id}
+              onClick={() => navigate(`/orders/${order._id}`)}
+              className="card p-4 sm:p-5 hover:border-slate-300 hover:shadow-saas-md transition-all cursor-pointer"
+            >
               {/* Top row */}
-              <div className="flex items-start justify-between mb-3">
+              <div className="flex items-start justify-between gap-3 mb-3.5">
                 <div>
-                  <p className="font-bold text-sm text-gray-800">
+                  <p className="font-bold text-sm sm:text-base text-slate-900 tabular-nums">
                     {order.orderNumber || `#${order._id.toString().slice(-8).toUpperCase()}`}
                   </p>
-                  <p className="text-xs text-gray-400 mt-0.5">
-                    {new Date(order.createdAt).toLocaleDateString("en-IN", {day:"numeric", month:"short", year:"numeric"})}
+                  <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
+                    {new Date(order.createdAt).toLocaleDateString("en-IN", {
+                      day: "numeric",
+                      month: "short",
+                      year: "numeric",
+                    })}
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
-                  <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${STATUS_COLORS[order.status] || "bg-gray-100 text-gray-600"}`}>
-                    {order.status}
-                  </span>
-                  <FaChevronRight className="text-gray-300 text-xs" />
+                <div className="flex items-center gap-2.5">
+                  <StatusBadge status={order.status} />
+                  <FaChevronRight className="text-slate-300 text-xs" />
                 </div>
               </div>
 
-              {/* Product thumbnails */}
-              <div className="flex items-center gap-2 mb-3">
-                {order.items?.slice(0, 4).map((item, i) => item.product && (
-                  <div key={i} className="w-12 h-12 rounded-xl overflow-hidden bg-gray-50 border border-gray-100 flex items-center justify-center flex-shrink-0">
-                    {item.product.image
-                      ? <img src={imgUrl(item.product.image)} alt="" className="w-full h-full object-contain p-0.5" />
-                      : <span className="text-lg">💊</span>}
-                  </div>
-                ))}
+              {/* Product thumbnails & Total */}
+              <div className="flex items-center gap-2.5 mb-3.5">
+                {order.items?.slice(0, 4).map(
+                  (item, i) =>
+                    item.product && (
+                      <div
+                        key={i}
+                        className="w-12 h-12 rounded-lg overflow-hidden bg-slate-50 border border-slate-200/80 flex items-center justify-center flex-shrink-0"
+                      >
+                        {item.product.image ? (
+                          <img src={imgUrl(item.product.image)} alt="" className="w-full h-full object-contain p-1" />
+                        ) : (
+                          <FaPills className="text-slate-300 text-sm" />
+                        )}
+                      </div>
+                    )
+                )}
                 {(order.items?.length || 0) > 4 && (
-                  <div className="w-12 h-12 rounded-xl bg-gray-100 flex items-center justify-center text-xs text-gray-500 font-bold">
+                  <div className="w-12 h-12 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center text-xs text-slate-600 font-bold tabular-nums">
                     +{order.items.length - 4}
                   </div>
                 )}
-                <div className="ml-auto text-right">
-                  <p className="font-bold text-primary text-base">₹{(order.totalPrice||0).toFixed(0)}</p>
-                  <p className="text-xs text-gray-400">{order.paymentMethod}</p>
+                <div className="ml-auto text-right tabular-nums">
+                  <p className="font-bold text-primary text-base sm:text-lg">
+                    ₹{(order.totalPrice || 0).toFixed(0)}
+                  </p>
+                  <p className="text-xs text-slate-500">{order.paymentMethod}</p>
                 </div>
               </div>
 
-              {/* Track button */}
-              <div className="border-t border-gray-50 pt-3 flex items-center justify-between">
-                <span className="text-xs text-gray-400">{order.items?.length} item{order.items?.length > 1 ? "s" : ""}</span>
-                <span className="text-xs font-semibold text-primary flex items-center gap-1">
-                  Track Order <FaChevronRight className="text-xs" />
+              {/* Footer */}
+              <div className="border-t border-slate-100 pt-3 flex items-center justify-between">
+                <span className="text-xs font-medium text-slate-500 tabular-nums">
+                  {order.items?.length || 0} line item{order.items?.length > 1 ? "s" : ""}
+                </span>
+                <span className="text-xs font-semibold text-primary inline-flex items-center gap-1">
+                  View &amp; Track <FaChevronRight className="text-[10px]" />
                 </span>
               </div>
             </div>
@@ -105,11 +134,18 @@ export default function Orders() {
       )}
 
       {totalPages > 1 && (
-        <div className="flex justify-center gap-2 mt-6">
-          {[...Array(totalPages)].map((_,i) => (
-            <button key={i} onClick={() => setPage(i+1)}
-              className={`w-9 h-9 rounded-xl text-sm font-semibold ${page===i+1?"bg-primary text-white":"border border-gray-200 hover:border-primary"}`}>
-              {i+1}
+        <div className="flex justify-center gap-1.5 mt-8 tabular-nums">
+          {[...Array(totalPages)].map((_, i) => (
+            <button
+              key={i}
+              onClick={() => setPage(i + 1)}
+              className={`w-9 h-9 min-h-0 rounded-lg text-sm font-semibold transition-all ${
+                page === i + 1
+                  ? "bg-primary text-white shadow-saas-sm"
+                  : "border border-slate-200 bg-white text-slate-700 hover:border-primary"
+              }`}
+            >
+              {i + 1}
             </button>
           ))}
         </div>

@@ -40,44 +40,46 @@ app.use(
     contentSecurityPolicy: false,
   })
 );
-app.use(mongoSanitize());
 
 // CORS
+const allowedOrigins = [
+  /^https?:\/\/([a-z0-9-]+\.)?localhost(:\d+)?$/,
+  /^https?:\/\/([a-z0-9-]+\.)?127\.0\.0\.1(:\d+)?$/,
+  /\.vercel\.app$/,
+  process.env.CLIENT_URL,
+];
+if (process.env.PLATFORM_DOMAIN) {
+  const escapedDomain = process.env.PLATFORM_DOMAIN.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  allowedOrigins.push(new RegExp(`^https?:\\/\\/([a-z0-9-]+\\.)?${escapedDomain}(:\\d+)?$`));
+}
+
 app.use(
   cors({
-    origin: [
-      "http://localhost:5173",
-      "http://localhost:5174",
-      "http://localhost:5175",
-      "https://padmavati-pharma-e5mzwqqo9-premanand-londhe-s-projects.vercel.app",
-      /\.vercel\.app$/,
-      process.env.CLIENT_URL,
-    ].filter(Boolean),
+    origin: allowedOrigins.filter(Boolean),
     credentials: true,
   })
 );
 
 // Rate limiting (bypass in test environment)
 if (process.env.NODE_ENV !== "test") {
-  app.use(
-    "/api/auth",
-    rateLimit({
-      windowMs: 15 * 60 * 1000,
-      max: 20,
-      message: { success: false, message: "Too many requests" },
-    })
-  );
+  const authLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 20,
+    message: { success: false, message: "Too many requests" },
+  });
+  app.use(["/api/auth", "/api/platform/auth", "/api/staff/auth", "/api/customer/auth"], authLimiter);
   app.use("/api", rateLimit({ windowMs: 15 * 60 * 1000, max: 200 }));
 }
 
-// Body parser
+// Body parser & NoSQL query sanitization (after body parsing so req.body is sanitized)
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
+app.use(mongoSanitize());
 
 // HTTP logging
 if (process.env.NODE_ENV !== "test") {
-  if (process.env.NODE_ENV === "production" && logger.stream) {
-    app.use(morgan("combined", { stream: logger.stream }));
+  if (process.env.NODE_ENV === "production" && logger.morganStream?.stream) {
+    app.use(morgan("combined", { stream: logger.morganStream.stream }));
   } else {
     app.use(morgan("dev"));
   }
@@ -86,8 +88,13 @@ if (process.env.NODE_ENV !== "test") {
 // Static files (uploaded images)
 app.use("/uploads", express.static(path.join(__dirname, "public/uploads")));
 
-// Routes — Phase 2 Dedicated Namespaces (Stage 2.3)
+const storefrontController = require("./controllers/storefrontController");
+const { requireTenantContext } = require("./middleware/tenantContext");
+
+// Routes — Phase 2 Dedicated Namespaces (Stage 2.3 & Stage 2.6 Storefront Config)
 app.use("/api/platform", require("./routes/platform"));
+app.use("/api/storefront", require("./routes/storefront"));
+app.get("/api/stores/:storeSlug/config", requireTenantContext, storefrontController.getPublicConfig);
 app.use("/api/staff/auth", require("./routes/staffAuth"));
 app.use("/api/customer/auth", require("./routes/customerAuth"));
 app.use("/api/store-admin/staff", require("./routes/storeStaff"));
@@ -106,7 +113,7 @@ app.use("/api/admin", require("./routes/admin"));
 app.get("/", (req, res) =>
   res.json({
     success: true,
-    name: "Padmavati Pharma API",
+    name: "Veyora Multi-Tenant API",
     version: "1.0.0",
     status: "running",
     docs: "/api/health",
@@ -145,10 +152,10 @@ const PORT = process.env.PORT || 5000;
 
 if (process.env.NODE_ENV !== "test") {
   app.listen(PORT, () => {
-    logger.info(`Padmavati Pharma API running on port ${PORT} in ${process.env.NODE_ENV || "development"} mode`);
+    logger.info(`Veyora Multi-Tenant API running on port ${PORT} in ${process.env.NODE_ENV || "development"} mode`);
     console.log(`
   ╔══════════════════════════════════════════╗
-  ║  🏥 Padmavati Pharma API Running        ║
+  ║  🏥 Veyora Multi-Tenant API Running      ║
   ║  Port : ${PORT}                            ║
   ║  Mode : ${process.env.NODE_ENV || "development"}               ║
   ╚══════════════════════════════════════════╝

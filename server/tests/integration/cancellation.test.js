@@ -1,12 +1,15 @@
 const request = require("supertest");
 const app = require("../../index");
 const User = require("../../models/User");
+const Store = require("../../models/Store");
+const CustomerAccount = require("../../models/CustomerAccount");
 const Category = require("../../models/Category");
 const Product = require("../../models/Product");
 const Order = require("../../models/Order");
 const InventoryLog = require("../../models/InventoryLog");
 
 describe("Order Cancellation & Stock Restoration Tests", () => {
+  let store;
   let customer;
   let customerToken;
   let otherCustomer;
@@ -15,29 +18,47 @@ describe("Order Cancellation & Stock Restoration Tests", () => {
   let order;
 
   beforeEach(async () => {
-    customer = await User.create({
+    const owner = await User.create({
+      name: "Cancel Store Owner",
+      email: "owner_cancel@test.com",
+      password: "Password123!",
+      role: "owner",
+    });
+
+    store = await Store.create({
+      name: "Test Cancel Store",
+      slug: "test-cancel-store",
+      drugLicenseNumber: "DL-CANCEL-001",
+      owner: owner._id,
+      contact: { email: "cancel@store.test", phone: "9876543210" },
+      address: { street: "1 Cancel St", city: "Mumbai", state: "MH", zipCode: "400001" },
+      status: "active",
+    });
+
+    customer = await CustomerAccount.create({
+      store: store._id,
       name: "Cancel Cust",
       email: "cancel@test.com",
       password: "Password123!",
-      role: "customer",
       isActive: true,
       tokenVersion: 0,
     });
-    customerToken = customer.getSignedJwtToken();
+    customerToken = customer.getSignedCustomerJwtToken();
 
-    otherCustomer = await User.create({
+    otherCustomer = await CustomerAccount.create({
+      store: store._id,
       name: "Other Cust",
       email: "other@test.com",
       password: "Password123!",
-      role: "customer",
       isActive: true,
       tokenVersion: 0,
     });
-    otherCustomerToken = otherCustomer.getSignedJwtToken();
+    otherCustomerToken = otherCustomer.getSignedCustomerJwtToken();
 
-    const category = await Category.create({ name: "General", isActive: true });
+    const category = await Category.create({ store: store._id, name: "General", isActive: true });
 
     product = await Product.create({
+      store: store._id,
       name: "Restore Medicine",
       description: "Stock restoration test item",
       category: category._id,
@@ -50,7 +71,9 @@ describe("Order Cancellation & Stock Restoration Tests", () => {
     });
 
     order = await Order.create({
+      store: store._id,
       user: customer._id,
+      userModel: "CustomerAccount",
       orderNumber: "ORD-TEST-001",
       items: [
         {
@@ -76,18 +99,18 @@ describe("Order Cancellation & Stock Restoration Tests", () => {
   it("should cancel pending order, restore stock, and write inventory log", async () => {
     const res = await request(app)
       .put(`/api/orders/${order._id}/cancel`)
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${customerToken}`)
       .send({ reason: "Accidental order" });
 
     expect(res.status).toBe(200);
     expect(res.body.order.status).toBe("Cancelled");
 
-    // Stock was 10, restored +2 -> should now be 12
     const updatedProduct = await Product.findById(product._id);
     expect(updatedProduct.stock).toBe(12);
 
-    // Verify InventoryLog
     const log = await InventoryLog.findOne({
+      store: store._id,
       orderId: order._id,
       source: "order_cancelled",
     });
@@ -96,9 +119,9 @@ describe("Order Cancellation & Stock Restoration Tests", () => {
   });
 
   it("IDEMPOTENT CANCELLATION: Repeated cancellation does not restore stock twice", async () => {
-    // First cancellation
     const firstRes = await request(app)
       .put(`/api/orders/${order._id}/cancel`)
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${customerToken}`)
       .send({ reason: "Customer requested" });
     expect(firstRes.status).toBe(200);
@@ -106,16 +129,15 @@ describe("Order Cancellation & Stock Restoration Tests", () => {
     const stockAfterFirst = (await Product.findById(product._id)).stock;
     expect(stockAfterFirst).toBe(12);
 
-    // Second cancellation on the already cancelled order
     const secondRes = await request(app)
       .put(`/api/orders/${order._id}/cancel`)
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${customerToken}`)
       .send({ reason: "Customer requested again" });
 
     expect(secondRes.status).toBe(200);
     expect(secondRes.body.message).toMatch(/already cancelled/i);
 
-    // Stock must STILL be 12 (NOT 14!)
     const stockAfterSecond = (await Product.findById(product._id)).stock;
     expect(stockAfterSecond).toBe(12);
   });
@@ -126,6 +148,7 @@ describe("Order Cancellation & Stock Restoration Tests", () => {
 
     const res = await request(app)
       .put(`/api/orders/${order._id}/cancel`)
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${customerToken}`)
       .send();
 
@@ -136,6 +159,7 @@ describe("Order Cancellation & Stock Restoration Tests", () => {
   it("should reject cancellation of another user's order (404)", async () => {
     const res = await request(app)
       .put(`/api/orders/${order._id}/cancel`)
+      .set("X-Store-Slug", store.slug)
       .set("Authorization", `Bearer ${otherCustomerToken}`)
       .send();
 
