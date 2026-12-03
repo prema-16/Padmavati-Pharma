@@ -4,6 +4,9 @@ const PlatformLock = require("../../models/PlatformLock");
 const {
   runBootstrap,
   validatePasswordComplexity,
+  validateMongoUriPreflight,
+  assertSafeBootstrapTarget,
+  parseCliArgs,
   LOCK_NAME,
 } = require("../../scripts/provisionSuperAdmin");
 const { runEmergencyRecovery } = require("../../scripts/emergencyAdminRecovery");
@@ -67,6 +70,26 @@ describe("Phase 2 Stage 2.1 — Super Admin CLI Provisioning & Emergency Recover
       // Verify lock was released
       const lock = await PlatformLock.findOne({ name: LOCK_NAME });
       expect(lock).toBeNull();
+    });
+
+    it("should succeed for fresh creation with staging disablePromotion and exact confirmDb", async () => {
+      const currentDb = mongoose.connection.db.databaseName;
+      const result = await runBootstrap({
+        email: "fresh.staging@veyora.test",
+        name: "Staging Admin",
+        password: "StagingPassword123!",
+        confirmPassword: "StagingPassword123!",
+        interactive: false,
+        disablePromotion: true,
+        confirmDb: currentDb,
+        requireConfirmDb: true,
+      });
+
+      expect(result.success).toBe(true);
+      expect(result.action).toBe("created");
+      const created = await User.findById(result.userId);
+      expect(created.isSuperAdmin).toBe(true);
+      expect(created.isEmailVerified).toBe(true);
     });
 
     it("should reject re-bootstrap when an active Super Admin already exists", async () => {
@@ -290,6 +313,187 @@ describe("Phase 2 Stage 2.1 — Super Admin CLI Provisioning & Emergency Recover
           interactive: false,
         })
       ).rejects.toThrow(/RECOVERY FAILED: No active Super Admin account found/);
+    });
+  });
+
+  describe("Stage 3.3 Fail-Closed URI, Target Identity & Promotion Guards", () => {
+    it("should reject missing, malformed, and database-less MONGO_URI values in preflight", () => {
+      expect(() => validateMongoUriPreflight(undefined)).toThrow(/MONGO_URI environment variable is required/);
+      expect(() => validateMongoUriPreflight("   ")).toThrow(/MONGO_URI environment variable is required/);
+      expect(() => validateMongoUriPreflight("https://example.com/db")).toThrow(/Invalid MONGO_URI/);
+      expect(() => validateMongoUriPreflight("mongodb://127.0.0.1:27017/")).toThrow(/explicit database name/);
+    });
+
+    it("should block known legacy production Atlas host and pharmaDB in URI preflight", () => {
+      expect(() =>
+        validateMongoUriPreflight("mongodb+srv://u:p@cluster0.gz75iug.mongodb.net/veyoraStaging")
+      ).toThrow(/protected legacy production MongoDB host/i);
+
+      expect(() =>
+        validateMongoUriPreflight("mongodb+srv://u:p@ss@cluster0.gz75iug.mongodb.net/veyoraStaging")
+      ).toThrow(/protected legacy production MongoDB host/i);
+
+      expect(() =>
+        validateMongoUriPreflight("mongodb+srv://u:p@veyora-staging.abc.mongodb.net/pharmaDB?retryWrites=true")
+      ).toThrow(/protected legacy production database/i);
+
+      expect(() =>
+        validateMongoUriPreflight("mongodb://127.0.0.1:27017/PHARMADB")
+      ).toThrow(/protected legacy production database/i);
+
+      const safe = validateMongoUriPreflight(
+        "mongodb+srv://u:p@veyora-staging.abc.mongodb.net/veyoraStaging?retryWrites=true"
+      );
+      expect(safe).toEqual({
+        scheme: "mongodb+srv",
+        hosts: ["veyora-staging.abc.mongodb.net"],
+        dbName: "veyoraStaging",
+      });
+    });
+
+    it("should block production host/database, standalone clusters, and mismatched confirmDb on active connection check", async () => {
+      const makeMockConn = ({ dbName, host, setName }) => ({
+        readyState: 1,
+        host,
+        name: dbName,
+        db: {
+          databaseName: dbName,
+          admin: () => ({
+            command: async () => (setName ? { setName } : {}),
+          }),
+        },
+        getClient: () => ({ options: { srvHost: host, hosts: [host] } }),
+      });
+
+      await expect(
+        assertSafeBootstrapTarget({
+          conn: makeMockConn({ dbName: "pharmaDB", host: "veyora-staging.abc.mongodb.net", setName: "atlas-rs" }),
+          confirmDb: "pharmaDB",
+          requireConfirmDb: true,
+        })
+      ).rejects.toThrow(/protected legacy production database/i);
+
+      await expect(
+        assertSafeBootstrapTarget({
+          conn: makeMockConn({ dbName: "veyoraStaging", host: "cluster0.gz75iug.mongodb.net", setName: "atlas-rs" }),
+          confirmDb: "veyoraStaging",
+          requireConfirmDb: true,
+        })
+      ).rejects.toThrow(/protected legacy production MongoDB host/i);
+
+      await expect(
+        assertSafeBootstrapTarget({
+          conn: makeMockConn({ dbName: "veyoraStaging", host: "veyora-staging.abc.mongodb.net", setName: null }),
+          confirmDb: "veyoraStaging",
+          requireConfirmDb: true,
+        })
+      ).rejects.toThrow(/standalone/i);
+
+      await expect(
+        assertSafeBootstrapTarget({
+          conn: makeMockConn({ dbName: "veyoraStaging", host: "veyora-staging.abc.mongodb.net", setName: "atlas-rs" }),
+          confirmDb: "wrongDbName",
+          requireConfirmDb: true,
+        })
+      ).rejects.toThrow(/Exact database confirmation required/i);
+
+      await expect(
+        runBootstrap({
+          email: "prod.block@veyora.test",
+          name: "Blocked Admin",
+          password: "SecurePassword123!",
+          confirmPassword: "SecurePassword123!",
+          interactive: false,
+          connection: makeMockConn({ dbName: "pharmaDB", host: "veyora-staging.abc.mongodb.net", setName: "atlas-rs" }),
+        })
+      ).rejects.toThrow(/protected legacy production database/i);
+    });
+
+    it("should abort if email already exists by default or when disablePromotion is true", async () => {
+      const existingOwner = await User.create({
+        name: "Existing Owner",
+        email: "existing.owner@veyora.test",
+        password: "OldPassword123!",
+        role: "owner",
+        isActive: true,
+        isSuperAdmin: false,
+      });
+
+      // Default call (no flags) aborts without promoting
+      await expect(
+        runBootstrap({
+          email: "existing.owner@veyora.test",
+          name: "Attempted Overwrite",
+          password: "NewSuperAdminPass123!",
+          confirmPassword: "NewSuperAdminPass123!",
+          interactive: false,
+        })
+      ).rejects.toThrow(/already exists.*Fresh Super Admin creation only/i);
+
+      // Even with confirmPromotion=true, disablePromotion=true (CLI mode) aborts
+      await expect(
+        runBootstrap({
+          email: "existing.owner@veyora.test",
+          name: "Attempted Overwrite",
+          password: "NewSuperAdminPass123!",
+          confirmPassword: "NewSuperAdminPass123!",
+          interactive: false,
+          confirmPromotion: true,
+          disablePromotion: true,
+        })
+      ).rejects.toThrow(/already exists.*promotion is disabled/i);
+
+      const untouched = await User.findById(existingOwner._id);
+      expect(untouched.isSuperAdmin).toBe(false);
+    });
+
+    it("should reject customer-account promotion in all paths even with confirmPromotion=true", async () => {
+      const customerUser = await User.create({
+        name: "Buyer Customer",
+        email: "buyer.customer@veyora.test",
+        password: "CustomerPass123!",
+        role: "customer",
+        isActive: true,
+        isSuperAdmin: false,
+      });
+
+      await expect(
+        runBootstrap({
+          email: "buyer.customer@veyora.test",
+          password: "NewSuperAdminPass123!",
+          confirmPassword: "NewSuperAdminPass123!",
+          interactive: false,
+        })
+      ).rejects.toThrow(/Customer account.*cannot be promoted/i);
+
+      await expect(
+        runBootstrap({
+          email: "buyer.customer@veyora.test",
+          password: "NewSuperAdminPass123!",
+          confirmPassword: "NewSuperAdminPass123!",
+          interactive: false,
+          confirmPromotion: true,
+        })
+      ).rejects.toThrow(/Customer account.*cannot be promoted/i);
+
+      const untouched = await User.findById(customerUser._id);
+      expect(untouched.isSuperAdmin).toBe(false);
+    });
+
+    it("should parse --email=, --name=, and --confirm-db= preserving '=' inside values and reject password flags", () => {
+      const parsed = parseCliArgs([
+        "--email=ops+tag=1@veyora.test",
+        "--name=Premanand=Staging",
+        "--confirm-db=veyoraStaging",
+      ]);
+      expect(parsed).toEqual({
+        email: "ops+tag=1@veyora.test",
+        name: "Premanand=Staging",
+        confirmDb: "veyoraStaging",
+      });
+
+      expect(() => parseCliArgs(["--email=a@b.com", "--password=bad"])).toThrow(/SECURITY VIOLATION/);
+      expect(() => parseCliArgs(["--email=a@b.com", "-p"])).toThrow(/SECURITY VIOLATION/);
     });
   });
 });

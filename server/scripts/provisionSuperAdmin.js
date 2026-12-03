@@ -17,9 +17,160 @@ const mongoose = require("mongoose");
 const User = require("../models/User");
 const PlatformLock = require("../models/PlatformLock");
 const logger = require("../utils/logger");
+const {
+  DEFAULT_ALLOWED_DB_NAMES,
+  DEFAULT_ALLOWED_HOSTS,
+  inspectActiveConnection,
+  isHostAllowlisted,
+} = require("../utils/migrationSafety");
 
 const LOCK_NAME = "superadmin_bootstrap";
 const LEASE_DURATION_MS = 60000; // 60 seconds lease
+const BLOCKED_PRODUCTION_HOSTS = DEFAULT_ALLOWED_HOSTS;
+const BLOCKED_PRODUCTION_DB_NAMES = DEFAULT_ALLOWED_DB_NAMES.map((n) => n.toLowerCase());
+
+/**
+ * Fail-closed URI preflight run BEFORE opening any network connection.
+ * Rejects missing/malformed URIs, missing database names, and known legacy production hosts/DBs.
+ */
+function validateMongoUriPreflight(rawUri) {
+  if (typeof rawUri !== "string" || !rawUri.trim()) {
+    throw new Error(
+      "BOOTSTRAP BLOCKED: MONGO_URI environment variable is required. Refusing to fall back to any .env or default URI."
+    );
+  }
+
+  const trimmed = rawUri.trim();
+  const match = trimmed.match(/^(mongodb(?:\+srv)?):\/\/(?:[^/?#]+@)?([^/?#]+)(?:\/([^?#]*))?/i);
+  if (!match) {
+    throw new Error(
+      "BOOTSTRAP BLOCKED: Invalid MONGO_URI format. Expected mongodb:// or mongodb+srv:// connection string."
+    );
+  }
+
+  const scheme = match[1].toLowerCase();
+  const rawAuthority = match[2];
+  const hosts = rawAuthority
+    .split(",")
+    .map((segment) => {
+      const s = segment.trim().toLowerCase();
+      if (s.startsWith("[")) {
+        const end = s.indexOf("]");
+        return end !== -1 ? s.slice(1, end) : s;
+      }
+      return s.split(":")[0];
+    })
+    .filter(Boolean);
+
+  if (hosts.length === 0) {
+    throw new Error("BOOTSTRAP BLOCKED: MONGO_URI does not specify any MongoDB host.");
+  }
+
+  const rawDbName = (match[3] || "").trim();
+  const dbName = rawDbName ? decodeURIComponent(rawDbName) : "";
+
+  if (!dbName) {
+    throw new Error(
+      "BOOTSTRAP BLOCKED: MONGO_URI must include an explicit database name in its path."
+    );
+  }
+
+  if (isHostAllowlisted(hosts, BLOCKED_PRODUCTION_HOSTS)) {
+    throw new Error(
+      `BOOTSTRAP BLOCKED: Refusing to connect to protected legacy production MongoDB host (${hosts.join(", ")}).`
+    );
+  }
+
+  if (BLOCKED_PRODUCTION_DB_NAMES.includes(dbName.toLowerCase())) {
+    throw new Error(
+      `BOOTSTRAP BLOCKED: Refusing to connect to protected legacy production database "${dbName}".`
+    );
+  }
+
+  return { scheme, hosts, dbName };
+}
+
+/**
+ * Verifies the active Mongoose connection identity, non-production host/database,
+ * optional exact --confirm-db confirmation, and MongoDB replica-set transaction support.
+ */
+async function assertSafeBootstrapTarget({
+  conn = mongoose.connection,
+  confirmDb,
+  requireConfirmDb = false,
+  requireReplicaSet = true,
+} = {}) {
+  const { dbName, hosts } = inspectActiveConnection(conn);
+
+  if (!dbName || BLOCKED_PRODUCTION_DB_NAMES.includes(dbName.toLowerCase())) {
+    throw new Error(
+      `BOOTSTRAP BLOCKED: Refusing to run against protected legacy production database "${dbName || "(unknown)"}".`
+    );
+  }
+
+  if (isHostAllowlisted(hosts, BLOCKED_PRODUCTION_HOSTS)) {
+    throw new Error(
+      `BOOTSTRAP BLOCKED: Refusing to run against protected legacy production MongoDB host (${hosts.join(", ")}).`
+    );
+  }
+
+  if (requireConfirmDb) {
+    if (typeof confirmDb !== "string" || !confirmDb.trim() || confirmDb.trim() !== dbName) {
+      throw new Error(
+        `BOOTSTRAP ABORTED: Exact database confirmation required (--confirm-db=${dbName}), got "${confirmDb || ""}".`
+      );
+    }
+  }
+
+  let setName = null;
+  if (requireReplicaSet) {
+    const admin = conn.db && typeof conn.db.admin === "function" ? conn.db.admin() : null;
+    if (!admin || typeof admin.command !== "function") {
+      throw new Error(
+        "BOOTSTRAP BLOCKED: Unable to verify MongoDB replica-set status (admin interface unavailable)."
+      );
+    }
+    const hello = await admin.command({ hello: 1 });
+    if (!hello || !hello.setName) {
+      throw new Error(
+        "BOOTSTRAP BLOCKED: Target MongoDB deployment is standalone. Staging Super Admin provisioning requires a replica set."
+      );
+    }
+    setName = hello.setName;
+  }
+
+  return { dbName, hosts, setName };
+}
+
+/**
+ * Parses CLI flags without breaking values that contain '=' and rejects plaintext password flags.
+ */
+function parseCliArgs(args = []) {
+  const hasPasswordArg = args.some(
+    (arg) => arg === "-p" || arg.startsWith("--password") || arg.startsWith("-p=")
+  );
+  if (hasPasswordArg) {
+    throw new Error(
+      "SECURITY VIOLATION: Plaintext passwords are not permitted in command-line arguments."
+    );
+  }
+
+  let email;
+  let name;
+  let confirmDb;
+
+  for (const arg of args) {
+    if (arg.startsWith("--email=")) {
+      email = arg.slice("--email=".length).trim();
+    } else if (arg.startsWith("--name=")) {
+      name = arg.slice("--name=".length).trim();
+    } else if (arg.startsWith("--confirm-db=")) {
+      confirmDb = arg.slice("--confirm-db=".length).trim();
+    }
+  }
+
+  return { email, name, confirmDb };
+}
 
 /**
  * Validates password complexity
@@ -105,12 +256,24 @@ async function runBootstrap(options = {}) {
     interactive = true,
     confirmPromotion = false,
     confirmReactivation = false,
+    disablePromotion = false,
+    confirmDb,
+    requireConfirmDb = false,
+    requireReplicaSet = true,
+    connection = mongoose.connection,
     leaseDurationMs = LEASE_DURATION_MS,
   } = options;
 
   if (!rawEmail) {
     throw new Error("Email is required for Super Admin provisioning.");
   }
+
+  await assertSafeBootstrapTarget({
+    conn: connection,
+    confirmDb,
+    requireConfirmDb,
+    requireReplicaSet,
+  });
 
   const email = rawEmail.trim().toLowerCase().normalize("NFKC");
   const name = (rawName || "Platform Superadmin").trim();
@@ -139,16 +302,27 @@ async function runBootstrap(options = {}) {
     let shouldReactivate = false;
 
     if (existingUser) {
-      isPromotion = true;
-      if (interactive) {
-        const answer = await promptTextInput(
-          `User account "${email}" already exists with role "${existingUser.role}". Explicitly promote to Super Admin? (yes/no): `
+      if (existingUser.role === "customer") {
+        throw new Error(
+          `BOOTSTRAP BLOCKED: Customer account "${email}" cannot be promoted to Super Admin.`
         );
-        if (answer.toLowerCase() !== "yes") {
-          throw new Error("Promotion cancelled by administrator.");
-        }
+      }
 
-        if (!existingUser.isActive) {
+      if (disablePromotion) {
+        throw new Error(
+          `BOOTSTRAP ABORTED: Account "${email}" already exists (role: "${existingUser.role}"). Fresh Super Admin creation only — existing user promotion is disabled.`
+        );
+      }
+
+      if (!confirmPromotion) {
+        throw new Error(
+          `BOOTSTRAP ABORTED: Account "${email}" already exists (role: "${existingUser.role}"). Fresh Super Admin creation only — Explicit confirmPromotion flag required.`
+        );
+      }
+
+      isPromotion = true;
+      if (!existingUser.isActive) {
+        if (interactive) {
           const reactivateAnswer = await promptTextInput(
             `User account "${email}" is currently DEACTIVATED. Explicitly reactivate during promotion? (yes/no): `
           );
@@ -159,14 +333,7 @@ async function runBootstrap(options = {}) {
               "PROMOTION BLOCKED: Target account is deactivated and reactivation was not approved."
             );
           }
-        }
-      } else {
-        if (!confirmPromotion) {
-          throw new Error(
-            `User account "${email}" exists. Explicit confirmPromotion flag required to promote.`
-          );
-        }
-        if (!existingUser.isActive) {
+        } else {
           if (!confirmReactivation) {
             throw new Error(
               `User account "${email}" is currently deactivated. Explicit confirmReactivation flag required to reactivate during promotion.`
@@ -258,38 +425,61 @@ async function runBootstrap(options = {}) {
 // CLI Entrypoint
 if (require.main === module) {
   (async () => {
-    // Security check: Never accept passwords via CLI arguments!
-    const args = process.argv.slice(2);
-    const hasPasswordArg = args.some((arg) => arg.startsWith("--password") || arg.startsWith("-p"));
-    if (hasPasswordArg) {
-      console.error(
-        "\n❌ SECURITY VIOLATION: Plaintext passwords are not permitted in command-line arguments."
-      );
+    let parsedArgs;
+    try {
+      parsedArgs = parseCliArgs(process.argv.slice(2));
+    } catch (argErr) {
+      console.error(`\n❌ ${argErr.message}`);
       console.error("   Passwords must be entered interactively via masked terminal input.\n");
       process.exit(1);
     }
 
-    let emailArg;
-    let nameArg;
+    const { email: emailArg, name: nameArg, confirmDb } = parsedArgs;
 
-    args.forEach((arg) => {
-      if (arg.startsWith("--email=")) emailArg = arg.split("=")[1];
-      if (arg.startsWith("--name=")) nameArg = arg.split("=")[1];
-    });
+    if (!emailArg || !confirmDb) {
+      console.error(
+        "\nUsage: node server/scripts/provisionSuperAdmin.js --email=<email> --confirm-db=<stagingDbName> [--name=<name>]\n"
+      );
+      process.exit(1);
+    }
 
-    if (!emailArg) {
-      console.error("\nUsage: node server/scripts/provisionSuperAdmin.js --email=<email> [--name=<name>]\n");
+    let preflight;
+    try {
+      preflight = validateMongoUriPreflight(process.env.MONGO_URI);
+    } catch (preflightErr) {
+      console.error(`\n❌ ${preflightErr.message}\n`);
+      process.exit(1);
+    }
+
+    if (confirmDb !== preflight.dbName) {
+      console.error(
+        `\n❌ BOOTSTRAP ABORTED: --confirm-db="${confirmDb}" does not match target MONGO_URI database "${preflight.dbName}".\n`
+      );
       process.exit(1);
     }
 
     const connectDB = require("../config/db");
     try {
       await connectDB();
-      console.log("\n🔒 Initializing Super Admin Provisioning Pipeline...");
+      const target = await assertSafeBootstrapTarget({
+        conn: mongoose.connection,
+        confirmDb,
+        requireConfirmDb: true,
+        requireReplicaSet: true,
+      });
+
+      console.log(
+        `\n🔒 Initializing Staging Super Admin Provisioning Pipeline (db=${target.dbName}, hosts=${target.hosts.join(",")}, replicaSet=${target.setName})...`
+      );
       const result = await runBootstrap({
         email: emailArg,
         name: nameArg,
         interactive: true,
+        disablePromotion: true,
+        confirmPromotion: false,
+        confirmDb,
+        requireConfirmDb: true,
+        requireReplicaSet: true,
       });
       console.log(`\n✅ Super Admin successfully ${result.action}: ${result.email} (ID: ${result.userId})\n`);
       process.exit(0);
@@ -303,5 +493,10 @@ if (require.main === module) {
 module.exports = {
   runBootstrap,
   validatePasswordComplexity,
+  validateMongoUriPreflight,
+  assertSafeBootstrapTarget,
+  parseCliArgs,
   LOCK_NAME,
+  BLOCKED_PRODUCTION_HOSTS,
+  BLOCKED_PRODUCTION_DB_NAMES,
 };
