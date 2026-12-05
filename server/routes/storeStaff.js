@@ -8,6 +8,7 @@ router.use(requireTenantContext, protectStaff, requirePermission("staff:manage")
 
 router.get("/", ctrl.getStaffMembers);
 router.post("/invite", ctrl.inviteStaffMember);
+router.post("/:id/resend-invite", ctrl.resendStaffInvite);
 router.put("/:id/role", ctrl.updateStaffRole);
 router.put("/:id/status", ctrl.toggleStaffStatus);
 router.delete("/:id", ctrl.removeStaffMember);

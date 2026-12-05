@@ -4,6 +4,8 @@ const Order = require("../models/Order");
 const CustomerAccount = require("../models/CustomerAccount");
 const StoreMembership = require("../models/StoreMembership");
 const Store = require("../models/Store");
+const InventoryLog = require("../models/InventoryLog");
+const ContactInquiry = require("../models/ContactInquiry");
 const { invalidateTenantCache } = require("../utils/tenantResolution");
 const logger = require("../utils/logger");
 
@@ -20,6 +22,8 @@ exports.getDashboard = async (req, res, next) => {
       totalUsers,
       totalOrders,
       pendingOrders,
+      cancelledOrders,
+      deliveredOrders,
       orders,
       recentOrders,
       lowStock,
@@ -31,6 +35,8 @@ exports.getDashboard = async (req, res, next) => {
       CustomerAccount.countDocuments({ store: storeId }),
       Order.countDocuments({ store: storeId }),
       Order.countDocuments({ store: storeId, status: "Pending" }),
+      Order.countDocuments({ store: storeId, status: "Cancelled" }),
+      Order.countDocuments({ store: storeId, status: "Delivered" }),
       Order.find({ store: storeId }, "totalPrice"),
       Order.find({ store: storeId })
         .populate("user", "name email companyName")
@@ -99,7 +105,15 @@ exports.getDashboard = async (req, res, next) => {
 
     res.json({
       success: true,
-      stats: { totalProducts, totalUsers, totalOrders, pendingOrders, revenue },
+      stats: {
+        totalProducts,
+        totalUsers,
+        totalOrders,
+        pendingOrders,
+        cancelledOrders,
+        deliveredOrders,
+        revenue,
+      },
       recentOrders,
       lowStock,
       expiringProducts,
@@ -297,9 +311,33 @@ exports.getSalesReport = async (req, res, next) => {
   try {
     const { startDate, endDate } = req.query;
     const query = { store: req.storeId };
-    if (startDate && endDate) {
-      query.createdAt = { $gte: new Date(startDate), $lte: new Date(endDate) };
+
+    if (startDate || endDate) {
+      const createdAt = {};
+      if (startDate) {
+        const start = new Date(startDate);
+        if (Number.isNaN(start.getTime())) {
+          return res.status(400).json({ success: false, message: "Invalid start date" });
+        }
+        createdAt.$gte = start;
+      }
+      if (endDate) {
+        const end = new Date(endDate);
+        if (Number.isNaN(end.getTime())) {
+          return res.status(400).json({ success: false, message: "Invalid end date" });
+        }
+        // Treat date-only YYYY-MM-DD inputs from HTML date pickers as inclusive through end of day
+        if (/^\d{4}-\d{2}-\d{2}$/.test(String(endDate).trim())) {
+          end.setUTCHours(23, 59, 59, 999);
+        }
+        createdAt.$lte = end;
+      }
+      if (createdAt.$gte && createdAt.$lte && createdAt.$gte > createdAt.$lte) {
+        return res.status(400).json({ success: false, message: "Start date cannot be after end date" });
+      }
+      query.createdAt = createdAt;
     }
+
     const orders = await Order.find(query)
       .populate("user", "name companyName")
       .sort("-createdAt");
@@ -334,6 +372,57 @@ exports.getStoreSettings = async (req, res, next) => {
         settings: store.settings || {},
       },
     });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// @GET /api/admin/inquiries  [orders:read]
+exports.getInquiries = async (req, res, next) => {
+  try {
+    const pageNum = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limitNum = Math.max(1, Math.min(50, parseInt(req.query.limit, 10) || 20));
+    const query = { store: req.storeId };
+    if (req.query.status && ["new", "reviewed", "resolved"].includes(req.query.status)) {
+      query.status = req.query.status;
+    }
+
+    const [total, inquiries] = await Promise.all([
+      ContactInquiry.countDocuments(query),
+      ContactInquiry.find(query)
+        .sort("-createdAt")
+        .skip((pageNum - 1) * limitNum)
+        .limit(limitNum),
+    ]);
+
+    res.json({
+      success: true,
+      inquiries,
+      total,
+      totalPages: Math.ceil(total / limitNum),
+      currentPage: pageNum,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// @PUT /api/admin/inquiries/:id/status  [orders:manage]
+exports.updateInquiryStatus = async (req, res, next) => {
+  try {
+    const nextStatus = req.body?.status;
+    if (!["new", "reviewed", "resolved"].includes(nextStatus)) {
+      return res.status(400).json({ success: false, message: "Invalid inquiry status" });
+    }
+    const inquiry = await ContactInquiry.findOneAndUpdate(
+      { _id: req.params.id, store: req.storeId },
+      { status: nextStatus },
+      { returnDocument: "after" }
+    );
+    if (!inquiry) {
+      return res.status(404).json({ success: false, message: "Inquiry not found" });
+    }
+    res.json({ success: true, inquiry });
   } catch (err) {
     next(err);
   }
@@ -422,6 +511,94 @@ exports.updateStoreSettings = async (req, res, next) => {
         branding: store.branding || {},
         settings: store.settings || {},
       },
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// @GET /api/admin/inventory-logs  [inventory:read]
+exports.getInventoryLogs = async (req, res, next) => {
+  try {
+    const pageNum = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limitNum = Math.max(1, Math.min(100, parseInt(req.query.limit, 10) || 25));
+    const query = { store: req.storeId };
+    if (req.query.productId) {
+      query.product = req.query.productId;
+    }
+
+    const [total, logs] = await Promise.all([
+      InventoryLog.countDocuments(query),
+      InventoryLog.find(query)
+        .populate("product", "name batchNumber stock")
+        .populate("userId", "name email")
+        .sort("-createdAt")
+        .skip((pageNum - 1) * limitNum)
+        .limit(limitNum),
+    ]);
+
+    res.json({
+      success: true,
+      logs,
+      total,
+      totalPages: Math.ceil(total / limitNum),
+      currentPage: pageNum,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// @POST /api/admin/inventory/:productId/adjust  [inventory:adjust]
+exports.adjustInventoryStock = async (req, res, next) => {
+  try {
+    const delta = Number(req.body?.delta);
+    const notes = typeof req.body?.notes === "string" ? req.body.notes.trim().slice(0, 300) : "";
+
+    if (!Number.isInteger(delta) || delta === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Stock adjustment delta must be a non-zero integer",
+      });
+    }
+
+    const filter = { _id: req.params.productId, store: req.storeId };
+    if (delta < 0) {
+      filter.stock = { $gte: Math.abs(delta) };
+    }
+
+    const updated = await Product.findOneAndUpdate(
+      filter,
+      { $inc: { stock: delta } },
+      { returnDocument: "after" }
+    ).populate("category", "name");
+
+    if (!updated) {
+      const exists = await Product.exists({ _id: req.params.productId, store: req.storeId });
+      if (!exists) {
+        return res.status(404).json({ success: false, message: "Product not found" });
+      }
+      return res.status(400).json({
+        success: false,
+        message: "Cannot reduce stock below zero",
+      });
+    }
+
+    const log = await InventoryLog.create({
+      store: req.storeId,
+      product: updated._id,
+      userId: req.user._id,
+      source: delta > 0 ? "stock_in" : "admin_adjustment",
+      delta,
+      stockBefore: updated.stock - delta,
+      stockAfter: updated.stock,
+      notes: notes || (delta > 0 ? "Stock replenished by store staff" : "Stock adjusted by store staff"),
+    });
+
+    res.json({
+      success: true,
+      product: updated,
+      log,
     });
   } catch (err) {
     next(err);

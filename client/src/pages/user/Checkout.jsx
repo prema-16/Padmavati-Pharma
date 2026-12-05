@@ -1,6 +1,6 @@
 import { imgUrl } from "../../services/imageHelper";
 import { useState, useEffect, useRef } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 import {
   FaMoneyBillWave,
@@ -9,21 +9,17 @@ import {
   FaCheckCircle,
   FaPills,
   FaShieldAlt,
+  FaShoppingCart,
 } from "react-icons/fa";
 import api from "../../services/api";
 import { fetchCart, resetCart } from "../../redux/slices/cartSlice";
 import toast from "react-hot-toast";
 import Spinner from "../../components/common/Spinner";
+import EmptyState from "../../components/common/EmptyState";
 import PageHeader from "../../components/ui/PageHeader";
 import { useDocumentTitle } from "../../hooks/useDocumentTitle";
 import { useTenantBrand } from "../../context/TenantBrandContext";
-
-const STATES = [
-  "Maharashtra", "Delhi", "Karnataka", "Tamil Nadu", "Gujarat", "Rajasthan",
-  "Uttar Pradesh", "West Bengal", "Telangana", "Kerala", "Punjab", "Haryana",
-  "Madhya Pradesh", "Bihar", "Assam", "Odisha", "Jharkhand", "Uttarakhand",
-  "Himachal Pradesh", "Goa",
-];
+import { INDIA_STATES } from "../../utils/constants";
 
 const PAYMENT = [
   { value: "COD", icon: FaMoneyBillWave, label: "Cash on Delivery", desc: "Pay upon verified stock arrival", color: "text-emerald-600" },
@@ -37,7 +33,7 @@ export default function Checkout() {
   const dispatch = useDispatch();
   const navigate = useNavigate();
   const { user } = useSelector((s) => s.auth);
-  const { items, subtotal, gstAmount, total, loading } = useSelector((s) => s.cart);
+  const { items, subtotal, gstAmount, total, loading, error } = useSelector((s) => s.cart);
   const [paymentMethod] = useState("COD");
   const [placing, setPlacing] = useState(false);
   const idempotencyRef = useRef({ signature: null, key: null });
@@ -56,9 +52,15 @@ export default function Checkout() {
     dispatch(fetchCart());
   }, [dispatch]);
 
+  const minOrderAmount = tenant.settings?.minOrderAmount || 0;
+  const belowMinOrder = minOrderAmount > 0 && (total || 0) < minOrderAmount;
+
   const handlePlace = async (e) => {
     e.preventDefault();
     if (!items?.length) return toast.error("Cart is empty");
+    if (belowMinOrder) {
+      return toast.error(`Minimum order amount is ₹${minOrderAmount.toFixed(2)}`);
+    }
 
     const payload = { shippingAddress: addr, paymentMethod };
     const signature = JSON.stringify({
@@ -87,7 +89,11 @@ export default function Checkout() {
       if (err.response?.status === 400) {
         dispatch(fetchCart());
       }
-      toast.error(err.response?.data?.message || "Failed to place order");
+      const msg =
+        err.response?.data?.errors?.[0]?.message ||
+        err.response?.data?.message ||
+        "Failed to place order";
+      toast.error(msg);
     } finally {
       setPlacing(false);
     }
@@ -96,6 +102,34 @@ export default function Checkout() {
   if (loading) return <Spinner />;
 
   const storeEyebrow = tenant.isConfigured ? tenant.name : platform.suite.store.name;
+
+  if (error && !items?.length) {
+    return (
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
+        <EmptyState
+          icon={FaShoppingCart}
+          suiteTag={storeEyebrow}
+          title="Unable to load checkout"
+          description={error}
+          action={<button type="button" onClick={() => dispatch(fetchCart())} className="btn-primary">Retry</button>}
+        />
+      </div>
+    );
+  }
+
+  if (!items?.length) {
+    return (
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
+        <EmptyState
+          icon={FaShoppingCart}
+          suiteTag={storeEyebrow}
+          title="Your cart is empty"
+          description="Add medicines from the catalog before proceeding to checkout."
+          action={<Link to="/products" className="btn-storefront">Browse Catalog</Link>}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10">
@@ -189,7 +223,7 @@ export default function Checkout() {
                   className="input py-2.5 text-sm"
                 >
                   <option value="">Select State</option>
-                  {STATES.map((s) => (
+                  {INDIA_STATES.map((s) => (
                     <option key={s}>{s}</option>
                   ))}
                 </select>
@@ -265,7 +299,7 @@ export default function Checkout() {
                         <p className="text-xs text-slate-400 tabular-nums">Qty {item.quantity}</p>
                       </div>
                       <span className="text-xs font-bold text-primary tabular-nums">
-                        ₹{(item.product.distributorPrice * item.quantity).toFixed(0)}
+                        ₹{(item.product.distributorPrice * item.quantity).toFixed(2)}
                       </span>
                     </div>
                   )
@@ -276,11 +310,11 @@ export default function Checkout() {
           <div className="border-t border-slate-200 pt-3.5 space-y-2 text-sm tabular-nums">
             <div className="flex justify-between">
               <span className="text-slate-500">Subtotal</span>
-              <span className="font-medium text-slate-900">₹{(subtotal || 0).toFixed(0)}</span>
+              <span className="font-medium text-slate-900">₹{(subtotal || 0).toFixed(2)}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-slate-500">GST</span>
-              <span className="font-medium text-slate-900">₹{(gstAmount || 0).toFixed(0)}</span>
+              <span className="font-medium text-slate-900">₹{(gstAmount || 0).toFixed(2)}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-slate-500">Shipping</span>
@@ -290,12 +324,19 @@ export default function Checkout() {
 
           <div className="flex justify-between items-baseline font-bold text-base border-t border-slate-200 pt-3.5 tabular-nums">
             <span className="text-slate-900">Total</span>
-            <span className="text-primary text-xl">₹{(total || 0).toFixed(0)}</span>
+            <span className="text-primary text-xl">₹{(total || 0).toFixed(2)}</span>
           </div>
+
+          {belowMinOrder && (
+            <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+              This storefront requires a minimum order of ₹{minOrderAmount.toFixed(2)}.{" "}
+              <Link to="/products" className="font-semibold underline">Add items</Link>
+            </div>
+          )}
 
           <button
             type="submit"
-            disabled={placing}
+            disabled={placing || belowMinOrder}
             className="btn-storefront w-full py-3.5 text-sm sm:text-base justify-center disabled:opacity-60"
           >
             {placing ? (

@@ -134,7 +134,7 @@ export const performLogout = createAsyncThunk(
       try {
         const endpoint =
           user?.userType === "staff" ? "/staff/auth/logout" : "/customer/auth/logout";
-        await api.post(endpoint);
+        await api.post(endpoint, null, { skipUnauthorizedRedirect: true });
       } catch {
         // Proceed with local cleanup even if token already expired
       }

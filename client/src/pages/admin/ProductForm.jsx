@@ -1,9 +1,10 @@
 import { imgUrl } from "../../services/imageHelper";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { FaImage, FaSave, FaPlus } from "react-icons/fa";
 import api from "../../services/api";
 import Spinner from "../../components/common/Spinner";
+import EmptyState from "../../components/common/EmptyState";
 import PageHeader from "../../components/ui/PageHeader";
 import toast from "react-hot-toast";
 import { useDocumentTitle } from "../../hooks/useDocumentTitle";
@@ -15,46 +16,77 @@ export default function ProductForm() {
   useDocumentTitle(isEdit ? "Edit Product" : "Add Product", "manage");
 
   const [loading, setLoading] = useState(isEdit);
+  const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState(false);
   const [categories, setCategories] = useState([]);
   const [preview, setPreview] = useState(null);
+  const objectUrlRef = useRef(null);
   const [form, setForm] = useState({
-    name: "", description: "", category: "", manufacturer: "", batchNumber: "",
-    expiryDate: "", mrp: "", distributorPrice: "", gstPercentage: "12",
-    stock: "", minOrderQuantity: "1", prescriptionRequired: false, discount: "0", isActive: true,
+    name: "",
+    description: "",
+    category: "",
+    manufacturer: "",
+    batchNumber: "",
+    medicalUsage: "",
+    dosage: "",
+    expiryDate: "",
+    mrp: "",
+    distributorPrice: "",
+    gstPercentage: "12",
+    stock: "",
+    minOrderQuantity: "1",
+    prescriptionRequired: false,
+    discount: "0",
+    isActive: true,
   });
   const [imageFile, setImageFile] = useState(null);
 
   useEffect(() => {
-    api.get("/categories/all").then((r) => setCategories(r.data.categories));
+    api
+      .get("/categories/all")
+      .then((r) => setCategories(r.data.categories || []))
+      .catch((err) => {
+        toast.error(err.response?.data?.message || "Failed to load categories");
+      });
   }, []);
 
   useEffect(() => {
-    if (isEdit) {
-      api
-        .get(`/products/${id}`)
-        .then((r) => {
-          const p = r.data.product;
-          setForm({
-            name: p.name || "",
-            description: p.description || "",
-            category: p.category?._id || "",
-            manufacturer: p.manufacturer || "",
-            batchNumber: p.batchNumber || "",
-            expiryDate: p.expiryDate ? new Date(p.expiryDate).toISOString().split("T")[0] : "",
-            mrp: p.mrp || "",
-            distributorPrice: p.distributorPrice || "",
-            gstPercentage: p.gstPercentage || "12",
-            stock: p.stock || "",
-            minOrderQuantity: p.minOrderQuantity || "1",
-            prescriptionRequired: p.prescriptionRequired || false,
-            discount: p.discount || "0",
-            isActive: p.isActive !== false,
-          });
-          if (p.image) setPreview(imgUrl(p.image));
-        })
-        .finally(() => setLoading(false));
-    }
+    return () => {
+      if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isEdit) return;
+    setLoadError("");
+    api
+      .get(`/products/${id}`)
+      .then((r) => {
+        const p = r.data.product;
+        setForm({
+          name: p.name || "",
+          description: p.description || "",
+          category: p.category?._id || "",
+          manufacturer: p.manufacturer || "",
+          batchNumber: p.batchNumber || "",
+          medicalUsage: p.medicalUsage || "",
+          dosage: p.dosage || "",
+          expiryDate: p.expiryDate ? new Date(p.expiryDate).toISOString().split("T")[0] : "",
+          mrp: p.mrp ?? "",
+          distributorPrice: p.distributorPrice ?? "",
+          gstPercentage: p.gstPercentage ?? "12",
+          stock: p.stock ?? "0",
+          minOrderQuantity: p.minOrderQuantity ?? "1",
+          prescriptionRequired: Boolean(p.prescriptionRequired),
+          discount: p.discount ?? "0",
+          isActive: p.isActive !== false,
+        });
+        if (p.image) setPreview(imgUrl(p.image));
+      })
+      .catch((err) => {
+        setLoadError(err.response?.data?.message || "Failed to load product details.");
+      })
+      .finally(() => setLoading(false));
   }, [id, isEdit]);
 
   const f = (k) => (e) =>
@@ -68,12 +100,33 @@ export default function ProductForm() {
       e.target.value = "";
       return;
     }
+    if (objectUrlRef.current) {
+      URL.revokeObjectURL(objectUrlRef.current);
+    }
+    const nextUrl = URL.createObjectURL(file);
+    objectUrlRef.current = nextUrl;
     setImageFile(file);
-    setPreview(URL.createObjectURL(file));
+    setPreview(nextUrl);
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const mrpNum = Number(form.mrp);
+    const wholesaleNum = Number(form.distributorPrice);
+    const stockNum = Number(form.stock);
+    if (Number.isNaN(mrpNum) || mrpNum < 0 || Number.isNaN(wholesaleNum) || wholesaleNum < 0) {
+      toast.error("MRP and wholesale price must be non-negative numbers.");
+      return;
+    }
+    if (wholesaleNum > mrpNum) {
+      toast.error("Wholesale price cannot exceed MRP.");
+      return;
+    }
+    if (!Number.isInteger(stockNum) || stockNum < 0) {
+      toast.error("Stock must be a non-negative whole number.");
+      return;
+    }
+
     setSaving(true);
     try {
       const fd = new FormData();
@@ -89,13 +142,28 @@ export default function ProductForm() {
       toast.success(isEdit ? "Product updated!" : "Product added!");
       navigate("/admin/products");
     } catch (err) {
-      toast.error(err.response?.data?.message || "Failed");
+      const msg =
+        err.response?.data?.errors?.[0]?.message ||
+        err.response?.data?.message ||
+        "Failed to save product";
+      toast.error(msg);
     } finally {
       setSaving(false);
     }
   };
 
   if (loading) return <Spinner label="Loading formulation details..." />;
+  if (loadError) {
+    return (
+      <div className="card">
+        <EmptyState
+          title="Unable to load product"
+          description={loadError}
+          action={<button type="button" onClick={() => navigate("/admin/products")} className="btn-outline">Back to Products</button>}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

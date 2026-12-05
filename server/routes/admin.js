@@ -27,5 +27,9 @@ router.get("/reviews", requirePermission("catalog:read"), reviewCtrl.getAllRevie
 router.put("/reviews/:id/approve", requirePermission("catalog:write"), reviewCtrl.approveReview);
 router.delete("/reviews/:id", requirePermission("catalog:write"), reviewCtrl.adminDeleteReview);
 router.get("/reports/sales", requirePermission("reports:view"), ctrl.getSalesReport);
+router.get("/inventory-logs", requirePermission("inventory:read"), ctrl.getInventoryLogs);
+router.post("/inventory/:productId/adjust", requirePermission("inventory:adjust"), ctrl.adjustInventoryStock);
+router.get("/inquiries", requirePermission("orders:read"), ctrl.getInquiries);
+router.put("/inquiries/:id/status", requirePermission("orders:manage"), ctrl.updateInquiryStatus);
 
 module.exports = router;

@@ -1,6 +1,7 @@
 import { imgUrl } from "../../services/imageHelper";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useParams } from "react-router-dom";
+import { useSelector } from "react-redux";
 import { FaCheck, FaPills, FaSave } from "react-icons/fa";
 import api from "../../services/api";
 import Spinner from "../../components/common/Spinner";
@@ -9,29 +10,52 @@ import PageHeader from "../../components/ui/PageHeader";
 import StatusBadge from "../../components/ui/StatusBadge";
 import toast from "react-hot-toast";
 import { useDocumentTitle } from "../../hooks/useDocumentTitle";
+import { hasStaffPermission } from "../../utils/permissions";
+
+const ALLOWED_TRANSITIONS = {
+  Pending: ["Pending", "Confirmed", "Packed", "Shipped", "Delivered", "Cancelled"],
+  Confirmed: ["Confirmed", "Packed", "Shipped", "Delivered", "Cancelled"],
+  Packed: ["Packed", "Shipped", "Delivered", "Cancelled"],
+  Shipped: ["Shipped", "Delivered", "Cancelled"],
+  Delivered: ["Delivered"],
+  Cancelled: ["Cancelled"],
+};
 
 export default function AdminOrderDetail() {
   const { id } = useParams();
   useDocumentTitle("Order Details", "manage");
+  const { user } = useSelector((s) => s.auth);
+  const canManage = hasStaffPermission(user, "orders:manage");
 
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [update, setUpdate] = useState({ status: "", trackingNumber: "", notes: "" });
+  const [error, setError] = useState("");
+  const [update, setUpdate] = useState({ status: "", paymentStatus: "Pending", trackingNumber: "", notes: "" });
   const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
+  const loadOrder = useCallback(() => {
+    setLoading(true);
+    setError("");
     api
       .get(`/orders/${id}`)
       .then((r) => {
         setOrder(r.data.order);
         setUpdate({
           status: r.data.order.status,
+          paymentStatus: r.data.order.paymentStatus || "Pending",
           trackingNumber: r.data.order.trackingNumber || "",
           notes: "",
         });
       })
+      .catch((err) => {
+        setError(err.response?.data?.message || "Failed to load order details.");
+      })
       .finally(() => setLoading(false));
   }, [id]);
+
+  useEffect(() => {
+    loadOrder();
+  }, [loadOrder]);
 
   const handleUpdate = async (e) => {
     e.preventDefault();
@@ -39,22 +63,35 @@ export default function AdminOrderDetail() {
     try {
       const r = await api.put(`/admin/orders/${id}/status`, update);
       setOrder(r.data.order);
+      setUpdate((prev) => ({
+        ...prev,
+        status: r.data.order.status,
+        paymentStatus: r.data.order.paymentStatus || prev.paymentStatus,
+        trackingNumber: r.data.order.trackingNumber || "",
+        notes: "",
+      }));
       toast.success("Order updated!");
     } catch (err) {
-      toast.error(err.response?.data?.message || "Failed");
+      toast.error(err.response?.data?.message || "Failed to update order");
     } finally {
       setSaving(false);
     }
   };
 
   if (loading) return <Spinner label="Loading order details..." />;
-  if (!order) {
+  if (error || !order) {
     return (
       <div className="card">
-        <EmptyState title="Order not found" description="Verify the order identifier and try again." />
+        <EmptyState
+          title={error ? "Unable to load order" : "Order not found"}
+          description={error || "Verify the order identifier and try again."}
+          action={error ? <button onClick={loadOrder} className="btn-primary">Retry</button> : null}
+        />
       </div>
     );
   }
+
+  const allowedOptions = ALLOWED_TRANSITIONS[order.status] || [order.status];
 
   return (
     <div className="space-y-6">
@@ -115,30 +152,49 @@ export default function AdminOrderDetail() {
             </div>
           </div>
 
-          <div className="card p-6">
-            <h3 className="font-bold text-slate-900 mb-4">Update Fulfillment Status</h3>
-            <form onSubmit={handleUpdate} className="grid sm:grid-cols-2 gap-4">
-              <div>
-                <label className="label">Status</label>
-                <select value={update.status} onChange={(e) => setUpdate({ ...update, status: e.target.value })} className="input">
-                  {["Pending", "Confirmed", "Packed", "Shipped", "Delivered", "Cancelled"].map((s) => (
-                    <option key={s}>{s}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="label">Tracking No.</label>
-                <input value={update.trackingNumber} onChange={(e) => setUpdate({ ...update, trackingNumber: e.target.value })} className="input" placeholder="Optional" />
-              </div>
-              <div className="sm:col-span-2">
-                <label className="label">Notes</label>
-                <textarea value={update.notes} onChange={(e) => setUpdate({ ...update, notes: e.target.value })} className="input" rows="2" />
-              </div>
-              <button type="submit" disabled={saving} className="sm:col-span-2 btn-primary py-3 disabled:opacity-60">
-                <FaSave className="text-xs" /> {saving ? "Saving..." : "Update Order Status"}
-              </button>
-            </form>
-          </div>
+          {canManage && (
+            <div className="card p-6">
+              <h3 className="font-bold text-slate-900 mb-4">Update Fulfillment Status</h3>
+              <form onSubmit={handleUpdate} className="grid sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="label">Status</label>
+                  <select
+                    value={update.status}
+                    onChange={(e) => setUpdate({ ...update, status: e.target.value })}
+                    disabled={allowedOptions.length <= 1}
+                    className="input disabled:bg-slate-50"
+                  >
+                    {allowedOptions.map((s) => (
+                      <option key={s}>{s}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="label">Payment Status</label>
+                  <select
+                    value={update.paymentStatus}
+                    onChange={(e) => setUpdate({ ...update, paymentStatus: e.target.value })}
+                    className="input"
+                  >
+                    {["Pending", "Paid", "Failed"].map((ps) => (
+                      <option key={ps}>{ps}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="label">Tracking No.</label>
+                  <input value={update.trackingNumber} onChange={(e) => setUpdate({ ...update, trackingNumber: e.target.value })} className="input" placeholder="Optional" />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="label">Notes</label>
+                  <textarea value={update.notes} onChange={(e) => setUpdate({ ...update, notes: e.target.value })} className="input" rows="2" />
+                </div>
+                <button type="submit" disabled={saving} className="sm:col-span-2 btn-primary py-3 disabled:opacity-60">
+                  <FaSave className="text-xs" /> {saving ? "Saving..." : "Update Order Status"}
+                </button>
+              </form>
+            </div>
+          )}
         </div>
 
         <div className="space-y-5">

@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { FaPalette, FaSave, FaStore, FaCheckCircle } from "react-icons/fa";
 import api from "../../services/api";
 import toast from "react-hot-toast";
 import Spinner from "../../components/common/Spinner";
+import EmptyState from "../../components/common/EmptyState";
 import PageHeader from "../../components/ui/PageHeader";
 import { useTenantBrand } from "../../context/TenantBrandContext";
 import { sanitizeBrandColor } from "../../utils/tenantBrand";
@@ -10,6 +11,7 @@ import { sanitizeBrandColor } from "../../utils/tenantBrand";
 export default function AdminSettings() {
   const { refreshTenantConfig } = useTenantBrand();
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState(false);
   const [storeSlug, setStoreSlug] = useState("");
   const [drugLicense, setDrugLicense] = useState("");
@@ -33,7 +35,9 @@ export default function AdminSettings() {
     },
   });
 
-  useEffect(() => {
+  const loadSettings = useCallback(() => {
+    setLoading(true);
+    setLoadError("");
     api
       .get("/admin/settings")
       .then((res) => {
@@ -71,13 +75,31 @@ export default function AdminSettings() {
         });
       })
       .catch((err) => {
-        toast.error(err.response?.data?.message || "Failed to load store settings");
+        const msg = err.response?.data?.message || "Failed to load store settings";
+        setLoadError(msg);
+        toast.error(msg);
       })
       .finally(() => setLoading(false));
   }, []);
 
+  useEffect(() => {
+    loadSettings();
+  }, [loadSettings]);
+
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (!/^#[0-9a-fA-F]{6}$/.test((form.branding.primaryColor || "").trim())) {
+      toast.error("Primary hex color must be a valid 6-digit hex code (e.g. #10283F).");
+      return;
+    }
+    if (!/^#[0-9a-fA-F]{6}$/.test((form.branding.secondaryColor || "").trim())) {
+      toast.error("Accent hex color must be a valid 6-digit hex code (e.g. #0D9488).");
+      return;
+    }
+    if (!/^[A-Z0-9]{2,6}$/.test((form.settings.orderNumberPrefix || "").trim().toUpperCase())) {
+      toast.error("Order prefix must be 2–6 alphanumeric characters.");
+      return;
+    }
     setSaving(true);
     try {
       const payload = {
@@ -106,6 +128,18 @@ export default function AdminSettings() {
 
   if (loading) {
     return <Spinner size="lg" label="Loading storefront settings..." />;
+  }
+  if (loadError) {
+    return (
+      <div className="card">
+        <EmptyState
+          icon={FaStore}
+          title="Settings Unavailable"
+          description={loadError}
+          action={<button type="button" onClick={loadSettings} className="btn-primary">Retry</button>}
+        />
+      </div>
+    );
   }
 
   const previewPrimary = sanitizeBrandColor(form.branding.primaryColor, "#10283F");

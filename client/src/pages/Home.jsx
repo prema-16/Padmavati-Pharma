@@ -1,26 +1,18 @@
+import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import {
-  FaShieldAlt, FaTruck, FaTag, FaFileInvoiceDollar, FaRedo,
-  FaPills, FaSyringe, FaStethoscope, FaCut, FaFlask, FaFirstAid, FaHandSparkles,
-  FaMapMarkerAlt, FaPhone, FaWhatsapp, FaEnvelope, FaClock, FaStore,
-  FaChartLine, FaCheckCircle, FaArrowRight, FaPalette, FaLock, FaBoxes,
+  FaShieldAlt, FaTag, FaFileInvoiceDollar,
+  FaPills, FaMapMarkerAlt, FaPhone, FaEnvelope, FaClock, FaStore,
+  FaCheckCircle, FaArrowRight, FaPalette, FaLock, FaBoxes, FaTags,
 } from "react-icons/fa";
+import api from "../services/api";
+import { imgUrl } from "../services/imageHelper";
 import { useTenantBrand } from "../context/TenantBrandContext";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import PlatformLogo from "../components/brand/PlatformLogo";
 import TenantLogo from "../components/brand/TenantLogo";
 import AppShellPreview from "../components/ui/AppShellPreview";
 import StatusBadge from "../components/ui/StatusBadge";
-
-const STORE_CATEGORIES = [
-  { icon: FaPills, name: "Tablets", desc: "Oral solid dosage", q: "Tablets" },
-  { icon: FaFlask, name: "Capsules", desc: "Encapsulated lines", q: "Capsules" },
-  { icon: FaFirstAid, name: "Syrups", desc: "Liquid formulations", q: "Syrups" },
-  { icon: FaSyringe, name: "Injections", desc: "Sterile vials", q: "Injections" },
-  { icon: FaCut, name: "Surgical", desc: "Clinical consumables", q: "Surgical Products" },
-  { icon: FaStethoscope, name: "Equipment", desc: "Diagnostics", q: "Medical Equipment" },
-  { icon: FaHandSparkles, name: "Care", desc: "Personal wellness", q: "Personal Care" },
-];
 
 const WORKFLOW_STEPS = [
   {
@@ -41,33 +33,62 @@ const WORKFLOW_STEPS = [
 ];
 
 function StorefrontHome({ platform, tenant }) {
+  const [categories, setCategories] = useState([]);
+  const [featured, setFeatured] = useState([]);
+  const [catalogLoading, setCatalogLoading] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    setCatalogLoading(true);
+    Promise.all([
+      api.get("/categories").catch(() => ({ data: { categories: [] } })),
+      api.get("/products/featured").catch(() => ({ data: { products: [] } })),
+    ])
+      .then(([catRes, featRes]) => {
+        if (cancelled) return;
+        setCategories(catRes.data?.categories || []);
+        setFeatured((featRes.data?.products || []).slice(0, 4));
+      })
+      .finally(() => {
+        if (!cancelled) setCatalogLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [tenant.slug]);
+
   const hasStoreContact = Boolean(
     tenant.formattedAddress || tenant.contact.phone || tenant.contact.email
   );
 
   return (
     <div>
-      {/* Tenant Storefront Hero */}
-      <section className="bg-primary-dark bg-architectural-grid text-white py-12 sm:py-20 relative overflow-hidden">
+      {/* Tenant Storefront Hero — styled with tenant primary & accent palette */}
+      <section
+        className="bg-architectural-grid text-white py-12 sm:py-20 relative overflow-hidden"
+        style={{ backgroundColor: tenant.branding.primaryColor }}
+      >
         <div
-          className="absolute -top-24 -right-24 w-96 h-96 rounded-full opacity-25 blur-3xl pointer-events-none"
+          className="absolute -top-24 -right-24 w-96 h-96 rounded-full opacity-30 blur-3xl pointer-events-none"
           style={{ backgroundColor: tenant.branding.secondaryColor }}
         />
 
         <div className="max-w-7xl mx-auto px-4 sm:px-6 relative grid lg:grid-cols-[1.2fr_0.8fr] gap-8 lg:gap-12 items-center">
           <div>
             <div className="inline-flex items-center gap-2 bg-white/10 border border-white/15 rounded-lg px-3 py-1.5 text-xs font-semibold text-teal-200 mb-5">
-              <FaShieldAlt className="text-accent-bright" />
+              <FaShieldAlt style={{ color: tenant.branding.secondaryColor }} />
               <span>{platform.suite.store.name}</span>
             </div>
             <h1 className="text-3xl sm:text-5xl font-bold tracking-tight leading-tight mb-4">
               {tenant.name}
             </h1>
-            <p className="text-slate-300 text-base sm:text-lg mb-8 leading-relaxed max-w-xl">
+            <p className="text-white/80 text-base sm:text-lg mb-8 leading-relaxed max-w-xl">
               {tenant.tagline}
             </p>
             <div className="flex flex-col xs:flex-row gap-3">
-              <Link to="/products" className="btn-storefront px-6 py-3.5 text-sm sm:text-base">
+              <Link
+                to="/products"
+                className="px-6 py-3.5 text-sm sm:text-base rounded-lg font-semibold text-white inline-flex items-center justify-center gap-2 shadow-saas-sm hover:opacity-95 transition-all"
+                style={{ backgroundColor: tenant.branding.secondaryColor }}
+              >
                 <FaPills /> Browse Catalog
               </Link>
               <Link
@@ -84,80 +105,133 @@ function StorefrontHome({ platform, tenant }) {
               <TenantLogo size="md" variant="light" showSublabel={true} />
             </div>
             {hasStoreContact ? (
-              <div className="space-y-3 text-sm text-slate-200 mb-5">
+              <div className="space-y-3 text-sm text-white/90 mb-5">
                 {tenant.formattedAddress && (
                   <div className="flex items-start gap-3">
-                    <FaMapMarkerAlt className="text-accent-bright mt-1 flex-shrink-0" />
+                    <FaMapMarkerAlt className="mt-1 flex-shrink-0" style={{ color: tenant.branding.secondaryColor }} />
                     <span>{tenant.formattedAddress}</span>
                   </div>
                 )}
                 {tenant.contact.phone && (
-                  <a href={`tel:${tenant.contact.phone}`} className="flex items-center gap-3 hover:text-accent-bright transition-colors min-h-0">
-                    <FaPhone className="text-accent-bright flex-shrink-0" />
+                  <a href={`tel:${tenant.contact.phone}`} className="flex items-center gap-3 hover:opacity-80 transition-opacity min-h-0">
+                    <FaPhone className="flex-shrink-0" style={{ color: tenant.branding.secondaryColor }} />
                     <span>{tenant.contact.phone}</span>
                   </a>
                 )}
-                {tenant.contact.whatsapp && (
-                  <a
-                    href={`https://wa.me/${tenant.contact.whatsapp.replace(/[^0-9]/g, "")}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="flex items-center gap-3 hover:text-accent-bright transition-colors min-h-0"
-                  >
-                    <FaWhatsapp className="text-accent-bright flex-shrink-0" />
-                    <span>{tenant.contact.whatsapp}</span>
-                  </a>
-                )}
                 {tenant.contact.email && (
-                  <a href={`mailto:${tenant.contact.email}`} className="flex items-center gap-3 hover:text-accent-bright transition-colors min-h-0">
-                    <FaEnvelope className="text-accent-bright flex-shrink-0" />
+                  <a href={`mailto:${tenant.contact.email}`} className="flex items-center gap-3 hover:opacity-80 transition-opacity min-h-0">
+                    <FaEnvelope className="flex-shrink-0" style={{ color: tenant.branding.secondaryColor }} />
                     <span className="truncate">{tenant.contact.email}</span>
                   </a>
                 )}
               </div>
             ) : (
-              <p className="text-sm text-slate-200 mb-4 leading-relaxed">{tenant.tagline}</p>
+              <p className="text-sm text-white/85 mb-4 leading-relaxed">{tenant.tagline}</p>
             )}
-            <div className="flex items-center gap-3 text-xs text-slate-300 mb-5">
-              <FaClock className="text-accent-bright flex-shrink-0" />
+            <div className="flex items-center gap-3 text-xs text-white/75 mb-5">
+              <FaClock className="flex-shrink-0" style={{ color: tenant.branding.secondaryColor }} />
               <span>{tenant.contact.hours}</span>
             </div>
-            <Link to="/contact" className="btn-storefront w-full py-2.5 border border-white/15">
+            <Link to="/contact" className="btn-storefront w-full py-2.5 border border-white/25">
               Contact Storefront
             </Link>
           </div>
         </div>
       </section>
 
-      {/* Category Browse Strip */}
-      <section className="py-16 bg-white border-b border-slate-200/80">
+      {/* Tenant Categories Strip */}
+      <section className="py-14 bg-white border-b border-slate-200/80">
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-10">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
             <div>
-              <p className="text-xs font-bold uppercase tracking-wider text-secondary mb-1">Catalog Categories</p>
+              <p className="text-xs font-bold uppercase tracking-wider mb-1" style={{ color: tenant.branding.secondaryColor }}>
+                Catalog Categories
+              </p>
               <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">Shop Pharmaceutical Inventory</h2>
             </div>
             <Link to="/products" className="text-sm font-semibold text-primary hover:text-secondary inline-flex items-center gap-1.5 min-h-0">
               Full Catalog <FaArrowRight className="text-xs" />
             </Link>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3.5">
-            {STORE_CATEGORIES.map((c) => (
-              <Link
-                key={c.name}
-                to={`/products?search=${encodeURIComponent(c.q)}`}
-                className="bg-slate-50/70 border border-slate-200/80 rounded-xl p-4 text-center hover:border-secondary hover:bg-white hover:shadow-saas-md transition-all group"
-              >
-                <div className="w-11 h-11 bg-white border border-slate-200 rounded-lg flex items-center justify-center mx-auto mb-3 group-hover:bg-primary group-hover:border-primary transition-all">
-                  <c.icon className="text-lg text-primary group-hover:text-white transition-all" />
-                </div>
-                <h3 className="font-semibold text-sm text-slate-900">{c.name}</h3>
-                <p className="text-[11px] text-slate-500 mt-0.5">{c.desc}</p>
-              </Link>
-            ))}
-          </div>
+          {catalogLoading ? (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
+              {[...Array(4)].map((_, i) => (
+                <div key={i} className="h-28 bg-slate-100 rounded-xl animate-pulse" />
+              ))}
+            </div>
+          ) : categories.length === 0 ? (
+            <div className="card p-6 text-center text-sm text-slate-500">
+              No active categories published yet for {tenant.name}.{" "}
+              <Link to="/products" className="font-semibold text-primary hover:underline">Browse all products</Link>.
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
+              {categories.slice(0, 6).map((c) => (
+                <Link
+                  key={c._id}
+                  to={`/products?category=${encodeURIComponent(c._id)}`}
+                  className="bg-slate-50/70 border border-slate-200/80 rounded-xl p-4 text-center hover:border-secondary hover:bg-white hover:shadow-saas-md transition-all group"
+                >
+                  <div className="w-10 h-10 bg-white border border-slate-200 rounded-lg flex items-center justify-center mx-auto mb-3 group-hover:bg-primary group-hover:border-primary transition-all">
+                    <FaTags className="text-base text-primary group-hover:text-white transition-all" />
+                  </div>
+                  <h3 className="font-semibold text-sm text-slate-900 truncate">{c.name}</h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                    {c.productCount || 0} item{c.productCount === 1 ? "" : "s"}
+                  </p>
+                </Link>
+              ))}
+            </div>
+          )}
         </div>
       </section>
+
+      {/* Featured Inventory */}
+      {featured.length > 0 && (
+        <section className="py-14 bg-slate-50 border-b border-slate-200/80">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6">
+            <div className="flex items-end justify-between gap-4 mb-8">
+              <div>
+                <p className="text-xs font-bold uppercase tracking-wider mb-1" style={{ color: tenant.branding.secondaryColor }}>
+                  Verified Formulations
+                </p>
+                <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">Featured Catalog</h2>
+              </div>
+              <Link to="/products" className="text-sm font-semibold text-primary hover:text-secondary inline-flex items-center gap-1.5 min-h-0">
+                View All <FaArrowRight className="text-xs" />
+              </Link>
+            </div>
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              {featured.map((p) => (
+                <Link
+                  key={p._id}
+                  to={`/products/${p._id}`}
+                  className="card overflow-hidden hover:border-slate-300 hover:shadow-saas-md transition-all flex flex-col"
+                >
+                  <div className="h-36 bg-slate-50 border-b border-slate-100 flex items-center justify-center p-3">
+                    {p.image ? (
+                      <img src={imgUrl(p.image)} alt={p.name} className="w-full h-full object-contain" />
+                    ) : (
+                      <FaPills className="text-3xl text-slate-300" />
+                    )}
+                  </div>
+                  <div className="p-4 flex-1 flex flex-col">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-secondary truncate mb-1">
+                      {p.category?.name || "Catalog"}
+                    </p>
+                    <h3 className="font-semibold text-sm text-slate-900 line-clamp-2 mb-1">{p.name}</h3>
+                    <p className="text-xs text-slate-500 truncate mb-2">{p.manufacturer}</p>
+                    <div className="mt-auto flex items-baseline gap-2 tabular-nums">
+                      <span className="font-bold text-primary">₹{p.distributorPrice}</span>
+                      <span className="text-xs text-slate-400 line-through">₹{p.mrp}</span>
+                    </div>
+                  </div>
+                </Link>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

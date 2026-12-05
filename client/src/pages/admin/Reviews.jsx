@@ -1,5 +1,6 @@
 import { imgUrl } from "../../services/imageHelper";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
+import { useSelector } from "react-redux";
 import { FaCheck, FaTrash, FaStar, FaPills } from "react-icons/fa";
 import api from "../../services/api";
 import Spinner from "../../components/common/Spinner";
@@ -9,27 +10,37 @@ import StatusBadge from "../../components/ui/StatusBadge";
 import toast from "react-hot-toast";
 import ConfirmDialog from "../../components/common/ConfirmDialog";
 import { useDocumentTitle } from "../../hooks/useDocumentTitle";
+import { hasStaffPermission } from "../../utils/permissions";
 
 export default function AdminReviews() {
   useDocumentTitle("Reviews", "manage");
+  const { user } = useSelector((s) => s.auth);
+  const canWrite = hasStaffPermission(user, "catalog:write");
+
   const [reviews, setReviews] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [filter, setFilter] = useState("pending");
   const [confirm, setConfirm] = useState(null);
 
-  const load = () => {
+  const load = useCallback(() => {
     setLoading(true);
-    api.get(`/admin/reviews?status=${filter}`).then((r) => setReviews(r.data.reviews)).finally(() => setLoading(false));
-  };
-  useEffect(() => { load(); }, [filter]);
+    setError("");
+    api
+      .get(`/admin/reviews?status=${filter}`)
+      .then((r) => setReviews(r.data.reviews || []))
+      .catch((err) => setError(err.response?.data?.message || "Failed to load reviews."))
+      .finally(() => setLoading(false));
+  }, [filter]);
+  useEffect(() => { load(); }, [load]);
 
   const approve = async (id) => {
     try {
       await api.put(`/admin/reviews/${id}/approve`);
       toast.success("Approved!");
       load();
-    } catch {
-      toast.error("Failed");
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to approve review");
     }
   };
 
@@ -38,8 +49,8 @@ export default function AdminReviews() {
       await api.delete(`/admin/reviews/${confirm}`);
       toast.success("Deleted!");
       load();
-    } catch {
-      toast.error("Failed");
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to delete review");
     } finally {
       setConfirm(null);
     }
@@ -70,6 +81,15 @@ export default function AdminReviews() {
 
       {loading ? (
         <Spinner label="Loading reviews..." />
+      ) : error ? (
+        <div className="card">
+          <EmptyState
+            icon={FaStar}
+            title="Unable to load reviews"
+            description={error}
+            action={<button onClick={load} className="btn-primary">Retry</button>}
+          />
+        </div>
       ) : reviews.length === 0 ? (
         <div className="card">
           <EmptyState
@@ -127,15 +147,19 @@ export default function AdminReviews() {
                     <td className="px-5 py-3.5">
                       <div className="flex gap-1.5 justify-end items-center">
                         {!r.isApproved ? (
-                          <button onClick={() => approve(r._id)} className="w-8 h-8 bg-secondary-light text-secondary-dark rounded-lg flex items-center justify-center hover:bg-secondary hover:text-white min-h-0" aria-label="Approve review">
-                            <FaCheck className="text-xs" />
-                          </button>
+                          canWrite && (
+                            <button onClick={() => approve(r._id)} className="w-8 h-8 bg-secondary-light text-secondary-dark rounded-lg flex items-center justify-center hover:bg-secondary hover:text-white min-h-0" aria-label="Approve review">
+                              <FaCheck className="text-xs" />
+                            </button>
+                          )
                         ) : (
                           <StatusBadge status="Approved" />
                         )}
-                        <button onClick={() => setConfirm(r._id)} className="w-8 h-8 bg-red-50 text-red-600 rounded-lg flex items-center justify-center hover:bg-red-600 hover:text-white min-h-0" aria-label="Delete review">
-                          <FaTrash className="text-xs" />
-                        </button>
+                        {canWrite && (
+                          <button onClick={() => setConfirm(r._id)} className="w-8 h-8 bg-red-50 text-red-600 rounded-lg flex items-center justify-center hover:bg-red-600 hover:text-white min-h-0" aria-label="Delete review">
+                            <FaTrash className="text-xs" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -153,10 +177,12 @@ export default function AdminReviews() {
                     <span className="font-semibold text-sm text-slate-900 truncate">{r.product?.name || "N/A"}</span>
                   </div>
                   <div className="flex gap-1.5 flex-shrink-0">
-                    {!r.isApproved && (
+                    {!r.isApproved && canWrite && (
                       <button onClick={() => approve(r._id)} className="w-8 h-8 bg-secondary-light text-secondary-dark rounded-lg flex items-center justify-center min-h-0"><FaCheck className="text-xs" /></button>
                     )}
-                    <button onClick={() => setConfirm(r._id)} className="w-8 h-8 bg-red-50 text-red-600 rounded-lg flex items-center justify-center min-h-0"><FaTrash className="text-xs" /></button>
+                    {canWrite && (
+                      <button onClick={() => setConfirm(r._id)} className="w-8 h-8 bg-red-50 text-red-600 rounded-lg flex items-center justify-center min-h-0"><FaTrash className="text-xs" /></button>
+                    )}
                   </div>
                 </div>
                 <div className="text-xs">

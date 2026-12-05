@@ -46,28 +46,57 @@ export default function Footer() {
         </div>
 
         <div className="md:col-span-2">
-          <h4 className="text-white font-semibold text-xs uppercase tracking-wider mb-4">Product Suite</h4>
+          <h4 className="text-white font-semibold text-xs uppercase tracking-wider mb-4">
+            {tenant.isConfigured ? "Buyer Portal" : "Product Suite"}
+          </h4>
           <ul className="space-y-2.5 text-sm">
-            <li>
-              <Link to="/admin/dashboard" className="text-slate-300 hover:text-accent-bright transition-colors min-h-0">
-                {platform.suite.manage.name}
-              </Link>
-            </li>
-            <li>
-              <Link to="/products" className="text-slate-300 hover:text-accent-bright transition-colors min-h-0">
-                {platform.suite.store.name}
-              </Link>
-            </li>
-            <li>
-              <Link to="/platform" className="text-slate-300 hover:text-accent-bright transition-colors min-h-0">
-                {platform.suite.control.name}
-              </Link>
-            </li>
-            <li>
-              <Link to="/login" className="text-slate-300 hover:text-accent-bright transition-colors min-h-0">
-                Account Sign In
-              </Link>
-            </li>
+            {tenant.isConfigured ? (
+              <>
+                <li>
+                  <Link to="/cart" className="text-slate-300 hover:text-accent-bright transition-colors min-h-0">
+                    Wholesale Cart
+                  </Link>
+                </li>
+                <li>
+                  <Link to="/my-orders" className="text-slate-300 hover:text-accent-bright transition-colors min-h-0">
+                    My Orders
+                  </Link>
+                </li>
+                <li>
+                  <Link to="/wishlist" className="text-slate-300 hover:text-accent-bright transition-colors min-h-0">
+                    Saved Wishlist
+                  </Link>
+                </li>
+                <li>
+                  <Link to="/profile" className="text-slate-300 hover:text-accent-bright transition-colors min-h-0">
+                    Account &amp; Profile
+                  </Link>
+                </li>
+              </>
+            ) : (
+              <>
+                <li>
+                  <Link to="/admin/dashboard" className="text-slate-300 hover:text-accent-bright transition-colors min-h-0">
+                    {platform.suite.manage.name}
+                  </Link>
+                </li>
+                <li>
+                  <Link to="/products" className="text-slate-300 hover:text-accent-bright transition-colors min-h-0">
+                    {platform.suite.store.name}
+                  </Link>
+                </li>
+                <li>
+                  <Link to="/platform" className="text-slate-300 hover:text-accent-bright transition-colors min-h-0">
+                    {platform.suite.control.name}
+                  </Link>
+                </li>
+                <li>
+                  <Link to="/login" className="text-slate-300 hover:text-accent-bright transition-colors min-h-0">
+                    Account Sign In
+                  </Link>
+                </li>
+              </>
+            )}
           </ul>
         </div>
 

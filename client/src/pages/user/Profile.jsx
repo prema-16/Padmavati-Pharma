@@ -8,6 +8,7 @@ import {
   FaChevronRight,
   FaBox,
   FaShieldAlt,
+  FaHeart,
 } from "react-icons/fa";
 import { updateProfile, performLogout, updateSessionToken } from "../../redux/slices/authSlice";
 import api from "../../services/api";
@@ -15,13 +16,7 @@ import toast from "react-hot-toast";
 import { useNavigate } from "react-router-dom";
 import { useDocumentTitle } from "../../hooks/useDocumentTitle";
 import { useTenantBrand } from "../../context/TenantBrandContext";
-
-const STATES = [
-  "Maharashtra", "Delhi", "Karnataka", "Tamil Nadu", "Gujarat", "Rajasthan",
-  "Uttar Pradesh", "West Bengal", "Telangana", "Kerala", "Punjab", "Haryana",
-  "Madhya Pradesh", "Bihar", "Goa", "Odisha", "Assam", "Jharkhand",
-  "Uttarakhand", "Himachal Pradesh",
-];
+import { INDIA_STATES } from "../../utils/constants";
 
 export default function Profile() {
   useDocumentTitle("Profile", "store");
@@ -48,12 +43,24 @@ export default function Profile() {
 
   const handleProfile = async (e) => {
     e.preventDefault();
+    const addrValues = [
+      form.address.street?.trim(),
+      form.address.city?.trim(),
+      form.address.state?.trim(),
+      form.address.zipCode?.trim(),
+    ];
+    const filledCount = addrValues.filter(Boolean).length;
+    if (filledCount > 0 && filledCount < 4) {
+      toast.error("Please complete all four delivery address fields (street, city, state, PIN).");
+      return;
+    }
+
     const res = await dispatch(updateProfile(form));
     if (res.meta.requestStatus === "fulfilled") {
       toast.success("Profile updated!");
       setTab("home");
     } else {
-      toast.error("Update failed");
+      toast.error(res.payload || "Update failed");
     }
   };
 
@@ -117,6 +124,13 @@ export default function Profile() {
               tone: "bg-secondary-light text-secondary-dark border-secondary/20",
             },
             {
+              icon: FaHeart,
+              label: "Saved Wishlist",
+              sub: "Bookmarked items for quick re-ordering",
+              action: () => navigate("/wishlist"),
+              tone: "bg-red-50 text-red-600 border-red-200/60",
+            },
+            {
               icon: FaLock,
               label: "Change Password",
               sub: "Rotate account credentials",
@@ -143,8 +157,8 @@ export default function Profile() {
 
           <button
             type="button"
-            onClick={() => {
-              dispatch(performLogout());
+            onClick={async () => {
+              await dispatch(performLogout());
               navigate("/");
             }}
             className="w-full flex items-center gap-4 px-5 py-4 hover:bg-red-50/70 transition-colors text-left"
@@ -249,7 +263,7 @@ export default function Profile() {
               <label className="label">State</label>
               <select value={form.address.state} onChange={fa("state")} className="input">
                 <option value="">Select State</option>
-                {STATES.map((s) => (
+                {INDIA_STATES.map((s) => (
                   <option key={s}>{s}</option>
                 ))}
               </select>

@@ -1,6 +1,6 @@
 import { imgUrl } from "../../services/imageHelper";
-import { useState, useEffect } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useState, useEffect, useCallback } from "react";
+import { Link } from "react-router-dom";
 import { FaChevronRight, FaBoxOpen, FaPills, FaPlus } from "react-icons/fa";
 import api from "../../services/api";
 import Spinner from "../../components/common/Spinner";
@@ -13,26 +13,48 @@ import { useTenantBrand } from "../../context/TenantBrandContext";
 export default function Orders() {
   useDocumentTitle("My Orders", "store");
   const { platform, tenant } = useTenantBrand();
-  const navigate = useNavigate();
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
 
-  useEffect(() => {
+  const loadOrders = useCallback(() => {
     setLoading(true);
+    setError("");
     api
       .get(`/orders?page=${page}`)
       .then((r) => {
         setOrders(r.data.orders || []);
         setTotalPages(r.data.totalPages || 1);
       })
+      .catch((err) => {
+        setError(err.response?.data?.message || "Failed to load your orders.");
+      })
       .finally(() => setLoading(false));
   }, [page]);
+
+  useEffect(() => {
+    loadOrders();
+  }, [loadOrders]);
 
   if (loading) return <Spinner />;
 
   const storeEyebrow = tenant.isConfigured ? tenant.name : platform.suite.store.name;
+
+  if (error) {
+    return (
+      <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
+        <EmptyState
+          icon={FaBoxOpen}
+          suiteTag={storeEyebrow}
+          title="Unable to load orders"
+          description={error}
+          action={<button type="button" onClick={loadOrders} className="btn-primary">Retry</button>}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10">
@@ -64,10 +86,10 @@ export default function Orders() {
       ) : (
         <div className="space-y-3.5">
           {orders.map((order) => (
-            <div
+            <Link
               key={order._id}
-              onClick={() => navigate(`/orders/${order._id}`)}
-              className="card p-4 sm:p-5 hover:border-slate-300 hover:shadow-saas-md transition-all cursor-pointer"
+              to={`/orders/${order._id}`}
+              className="block card p-4 sm:p-5 hover:border-slate-300 hover:shadow-saas-md transition-all"
             >
               {/* Top row */}
               <div className="flex items-start justify-between gap-3 mb-3.5">
@@ -113,7 +135,7 @@ export default function Orders() {
                 )}
                 <div className="ml-auto text-right tabular-nums">
                   <p className="font-bold text-primary text-base sm:text-lg">
-                    ₹{(order.totalPrice || 0).toFixed(0)}
+                    ₹{(order.totalPrice || 0).toFixed(2)}
                   </p>
                   <p className="text-xs text-slate-500">{order.paymentMethod}</p>
                 </div>
@@ -128,7 +150,7 @@ export default function Orders() {
                   View &amp; Track <FaChevronRight className="text-[10px]" />
                 </span>
               </div>
-            </div>
+            </Link>
           ))}
         </div>
       )}
@@ -139,11 +161,10 @@ export default function Orders() {
             <button
               key={i}
               onClick={() => setPage(i + 1)}
-              className={`w-9 h-9 min-h-0 rounded-lg text-sm font-semibold transition-all ${
-                page === i + 1
+              className={`w-9 h-9 min-h-0 rounded-lg text-sm font-semibold transition-all ${page === i + 1
                   ? "bg-primary text-white shadow-saas-sm"
                   : "border border-slate-200 bg-white text-slate-700 hover:border-primary"
-              }`}
+                }`}
             >
               {i + 1}
             </button>

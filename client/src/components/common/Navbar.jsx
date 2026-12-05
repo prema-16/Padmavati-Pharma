@@ -4,7 +4,7 @@ import { useDispatch, useSelector } from "react-redux";
 import {
   FaPills, FaShoppingCart, FaBars, FaTimes, FaChevronDown,
   FaSignOutAlt, FaUser, FaBox, FaTachometerAlt, FaSearch,
-  FaHome, FaInfoCircle, FaEnvelope, FaShieldAlt,
+  FaHome, FaInfoCircle, FaEnvelope, FaShieldAlt, FaHeart,
 } from "react-icons/fa";
 import { performLogout } from "../../redux/slices/authSlice";
 import { useTenantBrand } from "../../context/TenantBrandContext";
@@ -43,8 +43,8 @@ export default function Navbar() {
     return () => { document.body.style.overflow = ""; };
   }, [menuOpen]);
 
-  const handleLogout = () => {
-    dispatch(performLogout());
+  const handleLogout = async () => {
+    await dispatch(performLogout());
     navigate("/");
     setMenuOpen(false);
     setDropOpen(false);
@@ -153,10 +153,10 @@ export default function Navbar() {
                       <p className="font-semibold text-sm truncate text-slate-900">{user.name}</p>
                       <span
                         className={`inline-block mt-1 text-[10px] font-bold px-2 py-0.5 rounded uppercase tracking-wide ${user.role === "owner"
-                            ? "bg-primary-light text-primary"
-                            : user.role === "staff"
-                              ? "bg-secondary-light text-secondary-dark"
-                              : "bg-slate-100 text-slate-700"
+                          ? "bg-primary-light text-primary"
+                          : user.role === "staff"
+                            ? "bg-secondary-light text-secondary-dark"
+                            : "bg-slate-100 text-slate-700"
                           }`}
                       >
                         {user.role}
@@ -186,6 +186,13 @@ export default function Navbar() {
                           className="flex items-center gap-3 px-4 py-2 text-sm text-slate-700 hover:bg-primary-light hover:text-primary transition-all"
                         >
                           <FaBox className="text-secondary text-xs" /> My Orders
+                        </Link>
+                        <Link
+                          to="/wishlist"
+                          onClick={() => setDropOpen(false)}
+                          className="flex items-center gap-3 px-4 py-2 text-sm text-slate-700 hover:bg-primary-light hover:text-primary transition-all"
+                        >
+                          <FaHeart className="text-secondary text-xs" /> Wishlist
                         </Link>
                       </>
                     )}
@@ -304,6 +311,13 @@ export default function Navbar() {
                   <FaBox className="text-sm flex-shrink-0 text-secondary" /> My Orders
                 </Link>
                 <Link
+                  to="/wishlist"
+                  onClick={() => setMenuOpen(false)}
+                  className="flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-semibold text-slate-700 hover:bg-primary-light hover:text-primary transition-all"
+                >
+                  <FaHeart className="text-sm flex-shrink-0 text-secondary" /> Wishlist
+                </Link>
+                <Link
                   to="/cart"
                   onClick={() => setMenuOpen(false)}
                   className="flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-semibold text-slate-700 hover:bg-primary-light hover:text-primary transition-all"
@@ -330,16 +344,18 @@ export default function Navbar() {
               </div>
             )}
 
-            <div className="px-3 pb-3 flex flex-col gap-1 border-t border-slate-100 pt-3 mt-1">
-              <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider px-3 mb-1">Suite Consoles</p>
-              <Link
-                to="/platform"
-                onClick={() => setMenuOpen(false)}
-                className="flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-semibold text-slate-700 hover:bg-secondary-light hover:text-primary transition-all"
-              >
-                <FaShieldAlt className="text-sm flex-shrink-0 text-secondary" /> {platform.suite.control.name}
-              </Link>
-            </div>
+            {!tenant.isConfigured && (
+              <div className="px-3 pb-3 flex flex-col gap-1 border-t border-slate-100 pt-3 mt-1">
+                <p className="text-[11px] font-bold text-slate-400 uppercase tracking-wider px-3 mb-1">Suite Consoles</p>
+                <Link
+                  to="/platform"
+                  onClick={() => setMenuOpen(false)}
+                  className="flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-semibold text-slate-700 hover:bg-secondary-light hover:text-primary transition-all"
+                >
+                  <FaShieldAlt className="text-sm flex-shrink-0 text-secondary" /> {platform.suite.control.name}
+                </Link>
+              </div>
+            )}
 
             {user && (
               <div className="mt-auto px-3 pb-6 border-t border-slate-100 pt-3">

@@ -47,15 +47,34 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+const AUTH_PUBLIC_PATHS = ["/login", "/register", "/forgot-password", "/reset-password", "/activate-owner", "/platform"];
+
 api.interceptors.response.use(
   (res) => res,
   (err) => {
-    if (err.response?.status === 401) {
+    const reqUrl = String(err.config?.url || "");
+    const isPlatformEndpoint =
+      reqUrl.startsWith("/platform") || reqUrl.includes("/api/platform");
+
+    if (
+      err.response?.status === 401 &&
+      !isPlatformEndpoint &&
+      !err.config?.skipUnauthorizedRedirect
+    ) {
       localStorage.removeItem("token");
       localStorage.removeItem("user");
-      if (typeof window !== "undefined" && !window.location.pathname.startsWith("/login")) {
-        const search = window.location.search || "";
-        window.location.href = `/login${search}`;
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("veyora:session-expired"));
+        const pathname = window.location.pathname || "";
+        const isPublicAuthRoute = AUTH_PUBLIC_PATHS.some((p) => pathname.startsWith(p));
+        if (!isPublicAuthRoute) {
+          const params = new URLSearchParams(window.location.search || "");
+          if (activeStoreSlug && !params.get("store")) {
+            params.set("store", activeStoreSlug);
+          }
+          const qs = params.toString();
+          window.location.href = qs ? `/login?${qs}` : "/login";
+        }
       }
     }
     return Promise.reject(err);

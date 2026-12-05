@@ -2,13 +2,58 @@ const StoreMembership = require("../models/StoreMembership");
 const User = require("../models/User");
 const crypto = require("crypto");
 const logger = require("../utils/logger");
+const sendEmail = require("../utils/sendEmail");
 const { hasMembershipPermission } = require("../middleware/auth");
+
+const STAFF_INVITE_TTL_MS = 48 * 60 * 60 * 1000;
+
+function mintStaffActivationToken() {
+  const rawToken = crypto.randomBytes(32).toString("hex");
+  const hashedToken = crypto.createHash("sha256").update(rawToken).digest("hex");
+  return { rawToken, hashedToken, expiresAt: new Date(Date.now() + STAFF_INVITE_TTL_MS) };
+}
+
+async function sendStaffInviteEmail({ email, name, storeName, storeSlug, role, rawToken }) {
+  const clientUrl = process.env.CLIENT_URL || "http://localhost:5173";
+  const activationUrl = `${clientUrl}/activate-owner/${rawToken}`;
+  try {
+    await sendEmail({
+      to: email,
+      subject: `You were invited to ${storeName} on Veyora Manage`,
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
+          <div style="background: #10283F; padding: 24px; border-radius: 12px 12px 0 0; text-align: center;">
+            <h1 style="color: #FFFFFF; margin: 0; font-size: 22px;">Veyora Manage</h1>
+            <p style="color: #99F6E4; margin: 6px 0 0; font-size: 13px;">Pharmacy Team Invitation</p>
+          </div>
+          <div style="background: #F8FAFC; padding: 28px; border-radius: 0 0 12px 12px; border: 1px solid #E2E8F0;">
+            <p style="color: #0F172A;">Hello ${name},</p>
+            <p style="color: #475569;">You have been added as <strong>${role}</strong> for <strong>${storeName}</strong> (<code>${storeSlug}</code>).</p>
+            <p style="color: #475569;">Activate your account and set your password within 48 hours:</p>
+            <div style="text-align: center; margin: 24px 0;">
+              <a href="${activationUrl}" style="background: #0D9488; color: #FFFFFF; padding: 12px 24px; border-radius: 8px; text-decoration: none; font-weight: bold;">Accept Invitation</a>
+            </div>
+            <p style="color: #64748B; font-size: 12px; word-break: break-all;">${activationUrl}</p>
+          </div>
+        </div>
+      `,
+      fromName: "Veyora",
+    });
+    return true;
+  } catch (err) {
+    logger.warn("Staff invitation email could not be delivered immediately", {
+      storeSlug,
+      error: err.message,
+    });
+    return false;
+  }
+}
 
 // @GET /api/store-admin/staff
 exports.getStaffMembers = async (req, res, next) => {
   try {
     const members = await StoreMembership.find({ store: req.storeId })
-      .populate("user", "name email phone isActive lastLogin createdAt")
+      .populate("user", "name email phone isActive isEmailVerified lastLogin createdAt")
       .populate("invitedBy", "name email")
       .sort("-createdAt");
 
@@ -78,6 +123,7 @@ exports.inviteStaffMember = async (req, res, next) => {
 
     // Locate or create user account
     let user = await User.findOne({ email: normalizedEmail });
+    let pendingActivationToken = null;
     if (user) {
       if (user.isSuperAdmin || !user.isActive || user.role === "customer") {
         return res.status(409).json({
@@ -88,12 +134,17 @@ exports.inviteStaffMember = async (req, res, next) => {
       }
     } else {
       const provisionalPassword = crypto.randomBytes(16).toString("hex");
+      const tokenBundle = mintStaffActivationToken();
+      pendingActivationToken = tokenBundle.rawToken;
       user = await User.create({
         name: name.trim(),
         email: normalizedEmail,
         password: provisionalPassword,
-        role: "staff",
+        role: role === "owner" ? "owner" : "staff",
         isActive: true,
+        isEmailVerified: false,
+        resetPasswordToken: tokenBundle.hashedToken,
+        resetPasswordExpire: tokenBundle.expiresAt,
       });
     }
 
@@ -120,17 +171,83 @@ exports.inviteStaffMember = async (req, res, next) => {
       invitedBy: req.user._id,
     });
 
+    let activationEmailSent = false;
+    if (pendingActivationToken) {
+      activationEmailSent = await sendStaffInviteEmail({
+        email: normalizedEmail,
+        name: user.name,
+        storeName: req.store?.name || "Pharmacy Workspace",
+        storeSlug: req.store?.slug || "",
+        role,
+        rawToken: pendingActivationToken,
+      });
+    }
+
     logger.info("Staff member invited to store", {
       storeId: req.storeId,
       invitedUserId: user._id,
       role,
       invitedBy: req.user._id,
+      activationEmailSent,
       requestId: req.id,
     });
 
     res.status(201).json({
       success: true,
       membership,
+      isNewAccount: Boolean(pendingActivationToken),
+      activationEmailSent,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// @POST /api/store-admin/staff/:id/resend-invite
+exports.resendStaffInvite = async (req, res, next) => {
+  try {
+    const membership = await StoreMembership.findOne({
+      _id: req.params.id,
+      store: req.storeId,
+    }).populate("user");
+
+    if (!membership || !membership.user) {
+      return res.status(404).json({
+        success: false,
+        message: "Staff membership not found",
+        code: "RESOURCE_NOT_FOUND",
+      });
+    }
+
+    if (membership.user.isEmailVerified) {
+      return res.status(400).json({
+        success: false,
+        message: "Staff account has already completed password activation.",
+        code: "ALREADY_ACTIVATED",
+      });
+    }
+
+    const { rawToken, hashedToken, expiresAt } = mintStaffActivationToken();
+    await User.findByIdAndUpdate(membership.user._id, {
+      resetPasswordToken: hashedToken,
+      resetPasswordExpire: expiresAt,
+    });
+
+    const activationEmailSent = await sendStaffInviteEmail({
+      email: membership.user.email,
+      name: membership.user.name,
+      storeName: req.store?.name || "Pharmacy Workspace",
+      storeSlug: req.store?.slug || "",
+      role: membership.role,
+      rawToken,
+    });
+
+    res.json({
+      success: true,
+      activationEmailSent,
+      message: activationEmailSent
+        ? "Staff invitation link re-sent to email."
+        : "New activation token created (check SMTP settings if email could not be delivered).",
     });
   } catch (err) {
     next(err);

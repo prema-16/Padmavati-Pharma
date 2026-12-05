@@ -7,6 +7,23 @@ function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const ALLOWED_PRODUCT_SORTS = new Set([
+  "-createdAt",
+  "createdAt",
+  "distributorPrice",
+  "-distributorPrice",
+  "name",
+  "-name",
+]);
+
+function normalizeUploadedImage(file) {
+  if (!file) return "";
+  const rawPath = typeof file.path === "string" ? file.path : "";
+  if (/^https?:\/\//i.test(rawPath)) return rawPath;
+  if (file.filename) return `/uploads/${file.filename}`;
+  return "";
+}
+
 // @GET /api/products
 exports.getProducts = async (req, res, next) => {
   try {
@@ -18,6 +35,7 @@ exports.getProducts = async (req, res, next) => {
       limit = 12,
       includeInactive,
       isActive,
+      inStock,
     } = req.query;
 
     const isAdmin = Boolean(req.user && req.membership);
@@ -36,7 +54,11 @@ exports.getProducts = async (req, res, next) => {
     if (category) {
       query.category = category;
     }
+    if (inStock === "true") {
+      query.stock = { $gt: 0 };
+    }
 
+    const safeSort = ALLOWED_PRODUCT_SORTS.has(sort) ? sort : "-createdAt";
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.max(1, Math.min(100, parseInt(limit, 10) || 12));
     const skip = (pageNum - 1) * limitNum;
@@ -45,7 +67,7 @@ exports.getProducts = async (req, res, next) => {
       Product.countDocuments(query),
       Product.find(query)
         .populate("category", "name")
-        .sort(sort)
+        .sort(safeSort)
         .skip(skip)
         .limit(limitNum),
     ]);
@@ -118,7 +140,7 @@ exports.createProduct = async (req, res, next) => {
     }
 
     if (req.file) {
-      data.image = req.file.path || req.file.filename;
+      data.image = normalizeUploadedImage(req.file);
     }
 
     const product = await Product.create({ ...data, store: req.storeId });
@@ -155,7 +177,7 @@ exports.updateProduct = async (req, res, next) => {
     delete data.store;
 
     if (req.file) {
-      data.image = req.file.path || req.file.filename;
+      data.image = normalizeUploadedImage(req.file);
     }
 
     const currentProduct = await Product.findOne({

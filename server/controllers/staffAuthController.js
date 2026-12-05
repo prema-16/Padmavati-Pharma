@@ -5,6 +5,7 @@ const User = require("../models/User");
 const StoreMembership = require("../models/StoreMembership");
 const PlatformAuditLog = require("../models/PlatformAuditLog");
 const loginThrottle = require("../middleware/loginThrottle");
+const sendEmail = require("../utils/sendEmail");
 const logger = require("../utils/logger");
 
 // Helper: sign staff JWT (global identity without storeId claim)
@@ -388,6 +389,103 @@ exports.activateAccount = async (req, res, next) => {
         status: m.store?.status,
         role: m.role,
       })),
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+// @POST /api/staff/auth/forgotpassword
+exports.forgotPassword = async (req, res, next) => {
+  try {
+    const email = String(req.body?.email || "").trim().toLowerCase().normalize("NFKC");
+    if (!email) {
+      return res.status(400).json({ success: false, message: "Email address is required" });
+    }
+
+    const user = await User.findOne({
+      email,
+      role: { $in: ["owner", "staff"] },
+      isSuperAdmin: { $ne: true },
+      isActive: true,
+    });
+
+    if (user) {
+      const rawToken = crypto.randomBytes(32).toString("hex");
+      const hashedToken = hashActivationToken(rawToken);
+      await User.findByIdAndUpdate(user._id, {
+        resetPasswordToken: hashedToken,
+        resetPasswordExpire: new Date(Date.now() + 60 * 60 * 1000),
+      });
+
+      const clientUrl = process.env.CLIENT_URL || "http://localhost:5173";
+      const resetUrl = `${clientUrl}/reset-password/${rawToken}?type=staff`;
+
+      await sendEmail({
+        to: user.email,
+        subject: "Reset your Veyora Manage password",
+        html: `
+          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px;">
+            <h2 style="color: #10283F;">Reset Your Pharmacy Staff Password</h2>
+            <p>Click the button below within <strong>1 hour</strong> to set a new password:</p>
+            <p style="margin: 24px 0;"><a href="${resetUrl}" style="background:#0D9488;color:#fff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:bold;">Reset Password</a></p>
+            <p style="font-size:12px;color:#64748B;word-break:break-all;">${resetUrl}</p>
+          </div>
+        `,
+        fromName: "Veyora",
+      }).catch((err) => {
+        logger.warn("Staff password reset email failed to send", { error: err.message });
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: "If a matching staff account exists, a password reset link has been sent.",
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+// @PUT /api/staff/auth/resetpassword/:token
+exports.resetPassword = async (req, res, next) => {
+  try {
+    const rawToken = req.params.token;
+    const password = req.body?.password;
+    const hashedToken = hashActivationToken(rawToken);
+    if (!hashedToken) {
+      return res.status(400).json({ success: false, message: "Invalid or expired reset token" });
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 12);
+    const updatedUser = await User.findOneAndUpdate(
+      {
+        resetPasswordToken: hashedToken,
+        resetPasswordExpire: { $gt: new Date() },
+        role: { $in: ["owner", "staff"] },
+        isSuperAdmin: { $ne: true },
+        isActive: true,
+      },
+      {
+        $set: {
+          password: hashedPassword,
+          isEmailVerified: true,
+          passwordChangedAt: new Date(),
+        },
+        $unset: { resetPasswordToken: 1, resetPasswordExpire: 1 },
+        $inc: { tokenVersion: 1 },
+      },
+      { returnDocument: "after" }
+    );
+
+    if (!updatedUser) {
+      return res.status(400).json({ success: false, message: "Invalid or expired reset link" });
+    }
+
+    loginThrottle.clearAttempts(updatedUser.email, "staff");
+    return res.json({
+      success: true,
+      message: "Staff password reset successfully. Please sign in.",
     });
   } catch (err) {
     return next(err);

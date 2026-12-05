@@ -1,5 +1,5 @@
 import { imgUrl } from "../../services/imageHelper";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useParams, Link } from "react-router-dom";
 import { FaCheck, FaPills, FaBoxOpen, FaPauseCircle } from "react-icons/fa";
 import api from "../../services/api";
@@ -18,18 +18,31 @@ export default function OrderDetail() {
   const { platform, tenant } = useTenantBrand();
   const [order, setOrder] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [cancelling, setCancelling] = useState(false);
   const [reason, setReason] = useState("");
   const [showCancel, setShowCancel] = useState(false);
 
   useDocumentTitle(order?.orderNumber ? `Order ${order.orderNumber}` : "Order Details", "store");
 
-  useEffect(() => {
+  const loadOrder = useCallback(() => {
+    setLoading(true);
+    setError("");
     api
       .get(`/orders/${id}`)
       .then((r) => setOrder(r.data.order))
+      .catch((err) => {
+        if (err.response?.status !== 404) {
+          setError(err.response?.data?.message || "Failed to load order details.");
+        }
+        setOrder(null);
+      })
       .finally(() => setLoading(false));
   }, [id]);
+
+  useEffect(() => {
+    loadOrder();
+  }, [loadOrder]);
 
   const handleCancel = async () => {
     setCancelling(true);
@@ -49,18 +62,22 @@ export default function OrderDetail() {
 
   const storeEyebrow = tenant.isConfigured ? tenant.name : platform.suite.store.name;
 
-  if (!order) {
+  if (error || !order) {
     return (
       <div className="max-w-3xl mx-auto px-4 py-12">
         <EmptyState
           icon={FaBoxOpen}
           suiteTag={storeEyebrow}
-          title="Order not found"
-          description="We could not locate this order under your account."
+          title={error ? "Unable to load order" : "Order not found"}
+          description={error || "We could not locate this order under your account."}
           action={
-            <Link to="/my-orders" className="btn-outline">
-              Back to My Orders
-            </Link>
+            error ? (
+              <button type="button" onClick={loadOrder} className="btn-primary">Retry</button>
+            ) : (
+              <Link to="/my-orders" className="btn-outline">
+                Back to My Orders
+              </Link>
+            )
           }
         />
       </div>
@@ -92,28 +109,25 @@ export default function OrderDetail() {
                 return (
                   <div
                     key={step}
-                    className={`flex-1 flex flex-col items-center relative ${
-                      idx < STEPS.length - 1
+                    className={`flex-1 flex flex-col items-center relative ${idx < STEPS.length - 1
                         ? "after:content-[''] after:absolute after:top-3.5 after:left-[55%] after:w-[calc(100%-10px)] after:h-0.5 " +
-                          (done ? "after:bg-secondary" : "after:bg-slate-200")
+                        (done ? "after:bg-secondary" : "after:bg-slate-200")
                         : ""
-                    }`}
+                      }`}
                   >
                     <div
-                      className={`relative z-10 w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold border-2 transition-all mb-1.5 tabular-nums ${
-                        done
+                      className={`relative z-10 w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold border-2 transition-all mb-1.5 tabular-nums ${done
                           ? "bg-secondary border-secondary text-white"
                           : active
-                          ? "border-primary text-primary bg-white shadow-saas-sm"
-                          : "border-slate-200 text-slate-400 bg-white"
-                      }`}
+                            ? "border-primary text-primary bg-white shadow-saas-sm"
+                            : "border-slate-200 text-slate-400 bg-white"
+                        }`}
                     >
                       {done ? <FaCheck className="text-[10px]" /> : idx + 1}
                     </div>
                     <p
-                      className={`text-[10px] sm:text-xs font-semibold text-center ${
-                        done || active ? "text-slate-900" : "text-slate-400"
-                      }`}
+                      className={`text-[10px] sm:text-xs font-semibold text-center ${done || active ? "text-slate-900" : "text-slate-400"
+                        }`}
                     >
                       {step}
                     </p>
@@ -162,20 +176,20 @@ export default function OrderDetail() {
                     {item.product?.name || "Catalog Item"}
                   </p>
                   <p className="text-xs text-slate-500 tabular-nums">
-                    Qty {item.quantity} × ₹{item.price?.toFixed(0)}
+                    Qty {item.quantity} × ₹{item.price?.toFixed(2)}
                   </p>
                 </div>
                 <p className="font-bold text-primary text-sm tabular-nums">
-                  ₹{item.total?.toFixed(0)}
+                  ₹{item.total?.toFixed(2)}
                 </p>
               </div>
             ))}
           </div>
           <div className="bg-slate-50 border-t border-slate-100 px-5 py-3.5 text-right space-y-1 tabular-nums">
             <p className="text-xs text-slate-500">
-              Subtotal ₹{order.subtotal?.toFixed(0)} + GST ₹{order.gstAmount?.toFixed(0)}
+              Subtotal ₹{order.subtotal?.toFixed(2)} + GST ₹{order.gstAmount?.toFixed(2)}
             </p>
-            <p className="font-bold text-base text-primary">Total: ₹{order.totalPrice?.toFixed(0)}</p>
+            <p className="font-bold text-base text-primary">Total: ₹{order.totalPrice?.toFixed(2)}</p>
           </div>
         </div>
 

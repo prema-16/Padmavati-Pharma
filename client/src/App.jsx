@@ -1,5 +1,5 @@
 import { Routes, Route, Navigate, Outlet, useLocation } from "react-router-dom";
-import { useSelector } from "react-redux";
+import { useDispatch, useSelector } from "react-redux";
 import { useEffect } from "react";
 import Navbar from "./components/common/Navbar";
 import Footer from "./components/common/Footer";
@@ -7,6 +7,8 @@ import BottomNav from "./components/common/BottomNav";
 import Spinner from "./components/common/Spinner";
 import TenantUnavailable from "./components/common/TenantUnavailable";
 import { useTenantBrand } from "./context/TenantBrandContext";
+import { clearCrossTenantSession } from "./redux/slices/authSlice";
+import { resetCart } from "./redux/slices/cartSlice";
 
 // Public pages
 import Home from "./pages/Home";
@@ -41,6 +43,7 @@ import AdminUsers from "./pages/admin/Users";
 import AdminCategories from "./pages/admin/Categories";
 import AdminReviews from "./pages/admin/Reviews";
 import AdminSettings from "./pages/admin/Settings";
+import AdminInventory from "./pages/admin/Inventory";
 
 // Platform Control
 import PlatformControl from "./pages/platform/PlatformControl";
@@ -97,9 +100,19 @@ function AdminRoute() {
 
 export default function App() {
   const { pathname } = useLocation();
+  const dispatch = useDispatch();
   const { tenantLoading } = useTenantBrand();
   const isBypassTenantGate =
     pathname.startsWith("/platform") || pathname.startsWith("/activate-owner");
+
+  useEffect(() => {
+    const onExpired = () => {
+      dispatch(clearCrossTenantSession());
+      dispatch(resetCart());
+    };
+    window.addEventListener("veyora:session-expired", onExpired);
+    return () => window.removeEventListener("veyora:session-expired", onExpired);
+  }, [dispatch]);
 
   if (tenantLoading && !isBypassTenantGate) {
     return (
@@ -135,6 +148,7 @@ export default function App() {
             <Route path="/admin/orders/:id" element={<AdminOrderDetail />} />
             <Route path="/admin/users" element={<AdminUsers />} />
             <Route path="/admin/categories" element={<AdminCategories />} />
+            <Route path="/admin/inventory" element={<AdminInventory />} />
             <Route path="/admin/reviews" element={<AdminReviews />} />
             <Route path="/admin/settings" element={<AdminSettings />} />
           </Route>

@@ -6,13 +6,14 @@ import {
   FaSignOutAlt, FaEnvelope, FaLock, FaEye, FaEyeSlash,
   FaArrowLeft, FaPalette, FaUserCheck, FaUndo, FaPlus,
   FaSearch, FaTimes, FaPaperPlane, FaChevronLeft, FaChevronRight,
-  FaBan, FaPlay,
+  FaBan, FaPlay, FaGlobe, FaHistory, FaArchive, FaClock,
 } from "react-icons/fa";
 import toast from "react-hot-toast";
 import { BASE_URL } from "../../services/api";
 import PlatformLogo from "../../components/brand/PlatformLogo";
 import Spinner from "../../components/common/Spinner";
 import EmptyState from "../../components/common/EmptyState";
+import ConfirmDialog from "../../components/common/ConfirmDialog";
 import PageHeader from "../../components/ui/PageHeader";
 import StatCard from "../../components/ui/StatCard";
 import StatusBadge from "../../components/ui/StatusBadge";
@@ -104,16 +105,46 @@ export default function PlatformControl() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [statusBusyId, setStatusBusyId] = useState("");
   const [resendBusy, setResendBusy] = useState(false);
+  const [domainInput, setDomainInput] = useState("");
+  const [domainVerified, setDomainVerified] = useState(false);
+  const [domainSaving, setDomainSaving] = useState(false);
+  const [archiveConfirmStore, setArchiveConfirmStore] = useState(null);
+
+  // Platform console tab & audit logs
+  const [activeTab, setActiveTab] = useState("tenants"); // tenants | audit
+  const [auditLogs, setAuditLogs] = useState([]);
+  const [auditPage, setAuditPage] = useState(1);
+  const [auditTotalPages, setAuditTotalPages] = useState(1);
+  const [auditActionFilter, setAuditActionFilter] = useState("");
+  const [auditLoading, setAuditLoading] = useState(false);
 
   const handleSignOut = useCallback(() => {
     setToken("");
     setAdminUser(null);
     setMetrics(null);
     setStores([]);
+    setAuditLogs([]);
     resetTenantConfig();
     localStorage.removeItem(PLATFORM_TOKEN_KEY);
     localStorage.removeItem(PLATFORM_USER_KEY);
   }, [resetTenantConfig]);
+
+  const handlePlatformAuthError = useCallback(
+    (err, fallbackMsg) => {
+      if (err.response?.status === 401 || err.response?.status === 403) {
+        handleSignOut();
+        toast.error("Platform session expired. Please sign in again.");
+        return true;
+      }
+      const msg =
+        err.response?.data?.errors?.[0]?.message ||
+        err.response?.data?.message ||
+        fallbackMsg;
+      if (msg) toast.error(msg);
+      return false;
+    },
+    [handleSignOut]
+  );
 
   const loadConsoleData = useCallback(
     async (activeToken, activePage = page, activeSearch = searchQuery, activeStatus = statusFilter) => {
@@ -151,11 +182,42 @@ export default function PlatformControl() {
     [handleSignOut, page, searchQuery, statusFilter]
   );
 
+  const loadAuditLogs = useCallback(
+    async (activeToken, targetPage = auditPage, actionFilter = auditActionFilter) => {
+      if (!activeToken) return;
+      setAuditLoading(true);
+      try {
+        const params = new URLSearchParams({
+          page: String(targetPage),
+          limit: "15",
+        });
+        if (actionFilter) params.set("action", actionFilter);
+        const res = await axios.get(`${BASE_URL}/platform/audit-logs?${params.toString()}`, {
+          headers: { Authorization: `Bearer ${activeToken}` },
+          timeout: 15000,
+        });
+        setAuditLogs(res.data?.logs || res.data?.auditLogs || []);
+        setAuditTotalPages(res.data?.totalPages ?? 1);
+      } catch (err) {
+        handlePlatformAuthError(err, "Unable to load platform audit logs.");
+      } finally {
+        setAuditLoading(false);
+      }
+    },
+    [auditActionFilter, auditPage, handlePlatformAuthError]
+  );
+
   useEffect(() => {
     if (token) {
       loadConsoleData(token, page, searchQuery, statusFilter);
     }
   }, [token, page, searchQuery, statusFilter, loadConsoleData]);
+
+  useEffect(() => {
+    if (token && activeTab === "audit") {
+      loadAuditLogs(token, auditPage, auditActionFilter);
+    }
+  }, [token, activeTab, auditPage, auditActionFilter, loadAuditLogs]);
 
   const openStoreInspector = async (storeId) => {
     setDetailStoreId(storeId);
@@ -167,8 +229,10 @@ export default function PlatformControl() {
         timeout: 15000,
       });
       setDetailData(res.data || null);
+      setDomainInput(res.data?.store?.customDomain?.domain || "");
+      setDomainVerified(Boolean(res.data?.store?.customDomain?.isVerified));
     } catch (err) {
-      toast.error(err.response?.data?.message || "Failed to load pharmacy details");
+      handlePlatformAuthError(err, "Failed to load pharmacy details");
       setDetailStoreId(null);
     } finally {
       setDetailLoading(false);
@@ -192,9 +256,33 @@ export default function PlatformControl() {
         await openStoreInspector(store._id);
       }
     } catch (err) {
-      toast.error(err.response?.data?.message || "Status update failed");
+      handlePlatformAuthError(err, "Status update failed");
     } finally {
       setStatusBusyId("");
+    }
+  };
+
+  const handleSaveDomain = async (e) => {
+    e.preventDefault();
+    if (!detailData?.store?._id) return;
+    setDomainSaving(true);
+    try {
+      const cleanDomain = domainInput.trim().toLowerCase();
+      await axios.put(
+        `${BASE_URL}/platform/stores/${detailData.store._id}/domain`,
+        { domain: cleanDomain, isVerified: cleanDomain ? domainVerified : false },
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          timeout: 15000,
+        }
+      );
+      toast.success(cleanDomain ? "Custom domain updated" : "Custom domain cleared");
+      await openStoreInspector(detailData.store._id);
+      await loadConsoleData(token, page, searchQuery, statusFilter);
+    } catch (err) {
+      handlePlatformAuthError(err, "Failed to update custom domain");
+    } finally {
+      setDomainSaving(false);
     }
   };
 
@@ -216,7 +304,7 @@ export default function PlatformControl() {
       );
       await openStoreInspector(storeId);
     } catch (err) {
-      toast.error(err.response?.data?.message || "Could not re-issue activation link");
+      handlePlatformAuthError(err, "Could not re-issue activation link");
     } finally {
       setResendBusy(false);
     }
@@ -224,11 +312,16 @@ export default function PlatformControl() {
 
   const handleCreatePharmacy = async (e) => {
     e.preventDefault();
+    const cleanSlug = onboardForm.slug.trim().toLowerCase();
+    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(cleanSlug) || cleanSlug.length < 3) {
+      toast.error("Slug must be 3+ chars of lowercase letters, numbers, and single hyphens.");
+      return;
+    }
     setOnboarding(true);
     try {
       const body = {
         name: onboardForm.name.trim(),
-        slug: onboardForm.slug.trim().toLowerCase(),
+        slug: cleanSlug,
         drugLicenseNumber: onboardForm.drugLicenseNumber.trim(),
         legalBusinessName: onboardForm.legalBusinessName.trim() || undefined,
         gstin: onboardForm.gstin.trim() || undefined,
@@ -268,13 +361,10 @@ export default function PlatformControl() {
       setPage(1);
       await loadConsoleData(token, 1, searchQuery, statusFilter);
     } catch (err) {
-      const msg =
-        err.response?.data?.errors?.[0]?.message ||
-        err.response?.data?.message ||
-        "Could not onboard pharmacy";
-      toast.error(msg);
-      if (err.response?.status && err.response.status >= 400 && err.response.status < 500 && err.response.status !== 409) {
-        setOnboardKey(makeClientIdempotencyKey());
+      if (!handlePlatformAuthError(err, "Could not onboard pharmacy")) {
+        if (err.response?.status && err.response.status >= 400 && err.response.status < 500 && err.response.status !== 409) {
+          setOnboardKey(makeClientIdempotencyKey());
+        }
       }
     } finally {
       setOnboarding(false);
@@ -519,229 +609,353 @@ export default function PlatformControl() {
           />
         ) : (
           <>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-8">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 mb-6">
               <StatCard icon={FaStore} label="Total Pharmacies" value={metrics?.totalStores ?? 0} tone="navy" />
               <StatCard icon={FaCheckCircle} label="Active Tenants" value={metrics?.activeStores ?? 0} tone="teal" />
+              <StatCard icon={FaClock} label="Pending" value={metrics?.pendingStores ?? 0} tone="amber" />
               <StatCard icon={FaPauseCircle} label="Suspended" value={metrics?.suspendedStores ?? 0} tone="amber" />
               <StatCard icon={FaUsers} label="Staff & Owners" value={metrics?.totalUsers ?? 0} tone="navy" />
               <StatCard icon={FaUserCheck} label="Buyer Accounts" value={metrics?.totalCustomers ?? 0} tone="teal" />
             </div>
 
-            <div className="card overflow-hidden">
-              <div className="px-6 py-4 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div>
-                  <h2 className="font-bold text-slate-900">Pharmacy Tenants</h2>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Independent storefronts onboarded cleanly with zero shared tenant data ({totalStoresCount} total).
-                  </p>
-                </div>
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    setPage(1);
-                    setSearchQuery(searchInput.trim());
-                  }}
-                  className="flex flex-wrap items-center gap-2"
-                >
-                  <div className="relative">
-                    <FaSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs pointer-events-none" />
-                    <input
-                      type="text"
-                      value={searchInput}
-                      onChange={(e) => setSearchInput(e.target.value)}
-                      placeholder="Search name or slug..."
-                      className="input pl-8 h-9 text-xs w-48"
-                    />
+            <div className="flex gap-2 mb-5">
+              <button
+                type="button"
+                onClick={() => setActiveTab("tenants")}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold min-h-0 transition-all ${activeTab === "tenants"
+                    ? "bg-primary text-white shadow-xs"
+                    : "bg-white border border-slate-200 text-slate-600 hover:border-primary"
+                  }`}
+              >
+                <FaStore /> Pharmacy Tenants ({totalStoresCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("audit")}
+                className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold min-h-0 transition-all ${activeTab === "audit"
+                    ? "bg-primary text-white shadow-xs"
+                    : "bg-white border border-slate-200 text-slate-600 hover:border-primary"
+                  }`}
+              >
+                <FaHistory /> Platform Audit Logs
+              </button>
+            </div>
+
+            {activeTab === "audit" ? (
+              <div className="card overflow-hidden">
+                <div className="px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-bold text-slate-900">Platform Governance Audit Log</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Immutable record of tenant onboarding, status transitions, domain changes, and activations.
+                    </p>
                   </div>
                   <select
-                    value={statusFilter}
+                    value={auditActionFilter}
                     onChange={(e) => {
-                      setPage(1);
-                      setStatusFilter(e.target.value);
+                      setAuditPage(1);
+                      setAuditActionFilter(e.target.value);
                     }}
-                    className="input h-9 text-xs w-40"
+                    className="input h-9 text-xs w-52"
                   >
-                    <option value="">All statuses</option>
-                    <option value="active">Active</option>
-                    <option value="pending_verification">Pending Verification</option>
-                    <option value="suspended">Suspended</option>
-                    <option value="archived">Archived</option>
+                    <option value="">All Actions</option>
+                    <option value="STORE_ONBOARDED">STORE_ONBOARDED</option>
+                    <option value="STORE_ACTIVATED">STORE_ACTIVATED</option>
+                    <option value="STORE_SUSPENDED">STORE_SUSPENDED</option>
+                    <option value="STORE_REACTIVATED">STORE_REACTIVATED</option>
+                    <option value="STORE_ARCHIVED">STORE_ARCHIVED</option>
+                    <option value="STORE_STATUS_CHANGED">STORE_STATUS_CHANGED</option>
+                    <option value="STORE_DOMAIN_UPDATED">STORE_DOMAIN_UPDATED</option>
+                    <option value="OWNER_ACTIVATION_SENT">OWNER_ACTIVATION_SENT</option>
+                    <option value="OWNER_ACTIVATED">OWNER_ACTIVATED</option>
                   </select>
-                  <button type="submit" className="btn-outline h-9 px-3 text-xs min-h-0">
-                    Filter
-                  </button>
-                </form>
-              </div>
+                </div>
 
-              {stores.length === 0 ? (
-                <EmptyState
-                  icon={FaStore}
-                  suiteTag={platform.suite.control.name}
-                  title="No Pharmacy Tenants Found"
-                  description={`${platform.name} starts cleanly without forced legacy migrations. Use "Onboard Pharmacy" to provision an independent storefront.`}
-                  action={
-                    <button type="button" onClick={() => setShowOnboard(true)} className="btn-primary">
-                      <FaPlus /> Onboard First Pharmacy
+                {auditLoading ? (
+                  <div className="p-8"><Spinner size="md" label="Loading audit trail..." /></div>
+                ) : auditLogs.length === 0 ? (
+                  <EmptyState
+                    icon={FaHistory}
+                    suiteTag={platform.suite.control.name}
+                    title="No audit events found"
+                    description="Governance actions recorded by Super Admins and tenant owners appear here."
+                  />
+                ) : (
+                  <>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-sm">
+                        <thead className="saas-table-head">
+                          <tr>
+                            <th className="px-5 py-3 text-left">Action</th>
+                            <th className="px-5 py-3 text-left">Target Store</th>
+                            <th className="px-5 py-3 text-left">Actor</th>
+                            <th className="px-5 py-3 text-right">Timestamp</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 text-xs">
+                          {auditLogs.map((log) => (
+                            <tr key={log._id} className="hover:bg-slate-50/80">
+                              <td className="px-5 py-3 font-mono font-semibold text-primary">{log.action}</td>
+                              <td className="px-5 py-3 text-slate-700">
+                                {log.targetStore?.name || log.targetStore?.slug || "Platform"}
+                              </td>
+                              <td className="px-5 py-3 text-slate-500">
+                                {log.actor?.email || log.actorRole || "system"}
+                              </td>
+                              <td className="px-5 py-3 text-right text-slate-400 tabular-nums">
+                                {new Date(log.createdAt).toLocaleString("en-IN")}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    {auditTotalPages > 1 && (
+                      <div className="px-6 py-3.5 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+                        <span>Page {auditPage} of {auditTotalPages}</span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={auditPage <= 1}
+                            onClick={() => setAuditPage((p) => Math.max(1, p - 1))}
+                            className="btn-outline px-3 py-1.5 min-h-0 text-xs disabled:opacity-40"
+                          >
+                            <FaChevronLeft /> Prev
+                          </button>
+                          <button
+                            type="button"
+                            disabled={auditPage >= auditTotalPages}
+                            onClick={() => setAuditPage((p) => Math.min(auditTotalPages, p + 1))}
+                            className="btn-outline px-3 py-1.5 min-h-0 text-xs disabled:opacity-40"
+                          >
+                            Next <FaChevronRight />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            ) : (
+              <div className="card overflow-hidden">
+                <div className="px-6 py-4 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div>
+                    <h2 className="font-bold text-slate-900">Pharmacy Tenants</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Independent storefronts onboarded cleanly with zero shared tenant data ({totalStoresCount} total).
+                    </p>
+                  </div>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      setPage(1);
+                      setSearchQuery(searchInput.trim());
+                    }}
+                    className="flex flex-wrap items-center gap-2"
+                  >
+                    <div className="relative">
+                      <FaSearch className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs pointer-events-none" />
+                      <input
+                        type="text"
+                        value={searchInput}
+                        onChange={(e) => setSearchInput(e.target.value)}
+                        placeholder="Search name or slug..."
+                        className="input pl-8 h-9 text-xs w-48"
+                      />
+                    </div>
+                    <select
+                      value={statusFilter}
+                      onChange={(e) => {
+                        setPage(1);
+                        setStatusFilter(e.target.value);
+                      }}
+                      className="input h-9 text-xs w-40"
+                    >
+                      <option value="">All statuses</option>
+                      <option value="active">Active</option>
+                      <option value="pending_verification">Pending Verification</option>
+                      <option value="suspended">Suspended</option>
+                      <option value="archived">Archived</option>
+                    </select>
+                    <button type="submit" className="btn-outline h-9 px-3 text-xs min-h-0">
+                      Filter
                     </button>
-                  }
-                />
-              ) : (
-                <>
-                  <div className="hidden md:block overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead className="saas-table-head">
-                        <tr>
-                          <th className="px-5 py-3.5 text-left">Pharmacy</th>
-                          <th className="px-5 py-3.5 text-left">Slug</th>
-                          <th className="px-5 py-3.5 text-left">Owner</th>
-                          <th className="px-5 py-3.5 text-center">Status</th>
-                          <th className="px-5 py-3.5 text-right">Governance Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {stores.map((s) => (
-                          <tr key={s._id} className="hover:bg-slate-50/70 transition-colors">
-                            <td className="px-5 py-3.5 font-semibold text-slate-900">{s.name}</td>
-                            <td className="px-5 py-3.5 text-slate-500 font-mono text-xs">{s.slug}</td>
-                            <td className="px-5 py-3.5 text-slate-600">
-                              <div>{s.owner?.name || s.contact?.email || "—"}</div>
-                              <div className="text-[11px] text-slate-400">
-                                {s.owner?.email}
-                                {s.owner && !s.owner.isEmailVerified && (
-                                  <span className="ml-1.5 text-amber-600 font-semibold">(Unactivated)</span>
-                                )}
-                              </div>
-                            </td>
-                            <td className="px-5 py-3.5 text-center">
-                              <StatusBadge status={s.status} />
-                            </td>
-                            <td className="px-5 py-3.5 text-right space-x-2">
-                              <button
-                                type="button"
-                                onClick={() => openStoreInspector(s._id)}
-                                className="px-2.5 py-1.5 min-h-0 rounded-lg text-xs font-semibold border border-slate-200 text-slate-700 hover:bg-slate-100"
-                              >
-                                Details
-                              </button>
-                              {s.status === "active" ? (
+                  </form>
+                </div>
+
+                {stores.length === 0 ? (
+                  <EmptyState
+                    icon={FaStore}
+                    suiteTag={platform.suite.control.name}
+                    title="No Pharmacy Tenants Found"
+                    description={`${platform.name} starts cleanly without forced legacy migrations. Use "Onboard Pharmacy" to provision an independent storefront.`}
+                    action={
+                      <button type="button" onClick={() => setShowOnboard(true)} className="btn-primary">
+                        <FaPlus /> Onboard First Pharmacy
+                      </button>
+                    }
+                  />
+                ) : (
+                  <>
+                    <div className="hidden md:block overflow-x-auto">
+                      <table className="w-full text-sm">
+                        <thead className="saas-table-head">
+                          <tr>
+                            <th className="px-5 py-3.5 text-left">Pharmacy</th>
+                            <th className="px-5 py-3.5 text-left">Slug</th>
+                            <th className="px-5 py-3.5 text-left">Owner</th>
+                            <th className="px-5 py-3.5 text-center">Status</th>
+                            <th className="px-5 py-3.5 text-right">Governance Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {stores.map((s) => (
+                            <tr key={s._id} className="hover:bg-slate-50/70 transition-colors">
+                              <td className="px-5 py-3.5 font-semibold text-slate-900">{s.name}</td>
+                              <td className="px-5 py-3.5 text-slate-500 font-mono text-xs">{s.slug}</td>
+                              <td className="px-5 py-3.5 text-slate-600">
+                                <div>{s.owner?.name || s.contact?.email || "—"}</div>
+                                <div className="text-[11px] text-slate-400">
+                                  {s.owner?.email}
+                                  {s.owner && !s.owner.isEmailVerified && (
+                                    <span className="ml-1.5 text-amber-600 font-semibold">(Unactivated)</span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="px-5 py-3.5 text-center">
+                                <StatusBadge status={s.status} />
+                              </td>
+                              <td className="px-5 py-3.5 text-right space-x-2">
                                 <button
                                   type="button"
-                                  disabled={statusBusyId === s._id}
-                                  onClick={() => handleStatusChange(s, "suspended")}
-                                  className="px-2.5 py-1.5 min-h-0 rounded-lg text-xs font-semibold border border-amber-200 text-amber-700 hover:bg-amber-50 disabled:opacity-50"
+                                  onClick={() => openStoreInspector(s._id)}
+                                  className="px-2.5 py-1.5 min-h-0 rounded-lg text-xs font-semibold border border-slate-200 text-slate-700 hover:bg-slate-100"
                                 >
-                                  Suspend
+                                  Details
                                 </button>
-                              ) : (
-                                s.status !== "archived" && (
+                                {s.status === "active" ? (
                                   <button
                                     type="button"
                                     disabled={statusBusyId === s._id}
-                                    onClick={() => handleStatusChange(s, "active")}
-                                    className="px-2.5 py-1.5 min-h-0 rounded-lg text-xs font-semibold border border-secondary/30 text-secondary-dark hover:bg-secondary-light disabled:opacity-50"
+                                    onClick={() => handleStatusChange(s, "suspended")}
+                                    className="px-2.5 py-1.5 min-h-0 rounded-lg text-xs font-semibold border border-amber-200 text-amber-700 hover:bg-amber-50 disabled:opacity-50"
                                   >
-                                    {s.status === "suspended" ? "Reactivate" : "Activate"}
+                                    Suspend
                                   </button>
-                                )
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setTenantConfig({ ...s, _previewMode: true });
-                                  toast.success(`In-memory preview switched to ${s.name}`);
-                                }}
-                                className="px-2.5 py-1.5 min-h-0 rounded-lg text-xs font-semibold border border-slate-200 text-primary hover:border-secondary hover:bg-secondary-light transition-colors"
-                              >
-                                Preview
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                                ) : (
+                                  s.status !== "archived" && (
+                                    <button
+                                      type="button"
+                                      disabled={statusBusyId === s._id}
+                                      onClick={() => handleStatusChange(s, "active")}
+                                      className="px-2.5 py-1.5 min-h-0 rounded-lg text-xs font-semibold border border-secondary/30 text-secondary-dark hover:bg-secondary-light disabled:opacity-50"
+                                    >
+                                      {s.status === "suspended" ? "Reactivate" : "Activate"}
+                                    </button>
+                                  )
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={s.status !== "active"}
+                                  title={s.status === "active" ? "Switch in-memory storefront preview" : "Preview is only available for active stores"}
+                                  onClick={() => {
+                                    setTenantConfig({ ...s, _previewMode: true });
+                                    toast.success(`In-memory preview switched to ${s.name}`);
+                                  }}
+                                  className="px-2.5 py-1.5 min-h-0 rounded-lg text-xs font-semibold border border-slate-200 text-primary hover:border-secondary hover:bg-secondary-light transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                                >
+                                  Preview
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
 
-                  {/* Mobile cards */}
-                  <div className="md:hidden divide-y divide-slate-100">
-                    {stores.map((s) => (
-                      <div key={s._id} className="p-4 space-y-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <div>
-                            <p className="font-bold text-slate-900 text-sm">{s.name}</p>
-                            <p className="text-xs font-mono text-slate-400">{s.slug}</p>
+                    {/* Mobile cards */}
+                    <div className="md:hidden divide-y divide-slate-100">
+                      {stores.map((s) => (
+                        <div key={s._id} className="p-4 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <div>
+                              <p className="font-bold text-slate-900 text-sm">{s.name}</p>
+                              <p className="text-xs font-mono text-slate-400">{s.slug}</p>
+                            </div>
+                            <StatusBadge status={s.status} />
                           </div>
-                          <StatusBadge status={s.status} />
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            onClick={() => openStoreInspector(s._id)}
-                            className="px-2.5 py-1.5 min-h-0 rounded-lg text-xs font-semibold border border-slate-200"
-                          >
-                            Details
-                          </button>
-                          {s.status === "active" ? (
+                          <div className="flex flex-wrap gap-2">
                             <button
                               type="button"
-                              onClick={() => handleStatusChange(s, "suspended")}
-                              className="px-2.5 py-1.5 min-h-0 rounded-lg text-xs font-semibold border border-amber-200 text-amber-700"
+                              onClick={() => openStoreInspector(s._id)}
+                              className="px-2.5 py-1.5 min-h-0 rounded-lg text-xs font-semibold border border-slate-200"
                             >
-                              Suspend
+                              Details
                             </button>
-                          ) : (
-                            s.status !== "archived" && (
+                            {s.status === "active" ? (
                               <button
                                 type="button"
-                                onClick={() => handleStatusChange(s, "active")}
-                                className="px-2.5 py-1.5 min-h-0 rounded-lg text-xs font-semibold border border-secondary/30 text-secondary-dark"
+                                onClick={() => handleStatusChange(s, "suspended")}
+                                className="px-2.5 py-1.5 min-h-0 rounded-lg text-xs font-semibold border border-amber-200 text-amber-700"
                               >
-                                {s.status === "suspended" ? "Reactivate" : "Activate"}
+                                Suspend
                               </button>
-                            )
-                          )}
+                            ) : (
+                              s.status !== "archived" && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleStatusChange(s, "active")}
+                                  className="px-2.5 py-1.5 min-h-0 rounded-lg text-xs font-semibold border border-secondary/30 text-secondary-dark"
+                                >
+                                  {s.status === "suspended" ? "Reactivate" : "Activate"}
+                                </button>
+                              )
+                            )}
+                            <button
+                              type="button"
+                              disabled={s.status !== "active"}
+                              onClick={() => {
+                                setTenantConfig({ ...s, _previewMode: true });
+                                toast.success(`In-memory preview set to ${s.name}`);
+                              }}
+                              className="px-2.5 py-1.5 min-h-0 rounded-lg text-xs font-semibold bg-primary-light text-primary disabled:opacity-40 disabled:cursor-not-allowed"
+                            >
+                              Preview
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {totalPages > 1 && (
+                      <div className="px-6 py-3.5 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+                        <span>
+                          Page {page} of {totalPages}
+                        </span>
+                        <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => {
-                              setTenantConfig({ ...s, _previewMode: true });
-                              toast.success(`In-memory preview set to ${s.name}`);
-                            }}
-                            className="px-2.5 py-1.5 min-h-0 rounded-lg text-xs font-semibold bg-primary-light text-primary"
+                            disabled={page <= 1}
+                            onClick={() => setPage((p) => Math.max(1, p - 1))}
+                            className="btn-outline px-3 py-1.5 min-h-0 text-xs disabled:opacity-40"
                           >
-                            Preview
+                            <FaChevronLeft /> Prev
+                          </button>
+                          <button
+                            type="button"
+                            disabled={page >= totalPages}
+                            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                            className="btn-outline px-3 py-1.5 min-h-0 text-xs disabled:opacity-40"
+                          >
+                            Next <FaChevronRight />
                           </button>
                         </div>
                       </div>
-                    ))}
-                  </div>
-
-                  {totalPages > 1 && (
-                    <div className="px-6 py-3.5 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-                      <span>
-                        Page {page} of {totalPages}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={page <= 1}
-                          onClick={() => setPage((p) => Math.max(1, p - 1))}
-                          className="btn-outline px-3 py-1.5 min-h-0 text-xs disabled:opacity-40"
-                        >
-                          <FaChevronLeft /> Prev
-                        </button>
-                        <button
-                          type="button"
-                          disabled={page >= totalPages}
-                          onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                          className="btn-outline px-3 py-1.5 min-h-0 text-xs disabled:opacity-40"
-                        >
-                          Next <FaChevronRight />
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
           </>
         )}
       </main>
@@ -870,6 +1084,33 @@ export default function PlatformControl() {
                   />
                 </div>
                 <div>
+                  <label className="label">Legal Business Name (Optional)</label>
+                  <input
+                    type="text"
+                    className="input"
+                    value={onboardForm.legalBusinessName}
+                    onChange={(e) =>
+                      setOnboardForm((prev) => ({ ...prev, legalBusinessName: e.target.value }))
+                    }
+                    placeholder="Apex MedWholesale Pvt Ltd"
+                  />
+                </div>
+                <div>
+                  <label className="label">Street Address</label>
+                  <input
+                    type="text"
+                    className="input"
+                    value={onboardForm.address.street}
+                    onChange={(e) =>
+                      setOnboardForm((prev) => ({
+                        ...prev,
+                        address: { ...prev.address, street: e.target.value },
+                      }))
+                    }
+                    placeholder="101 Medical Market"
+                  />
+                </div>
+                <div>
                   <label className="label">City</label>
                   <input
                     type="text"
@@ -897,6 +1138,36 @@ export default function PlatformControl() {
                       }))
                     }
                     placeholder="Maharashtra"
+                  />
+                </div>
+                <div>
+                  <label className="label">PIN / ZIP Code</label>
+                  <input
+                    type="text"
+                    className="input"
+                    value={onboardForm.address.zipCode}
+                    onChange={(e) =>
+                      setOnboardForm((prev) => ({
+                        ...prev,
+                        address: { ...prev.address, zipCode: e.target.value },
+                      }))
+                    }
+                    placeholder="400001"
+                  />
+                </div>
+                <div>
+                  <label className="label">Country</label>
+                  <input
+                    type="text"
+                    className="input"
+                    value={onboardForm.address.country}
+                    onChange={(e) =>
+                      setOnboardForm((prev) => ({
+                        ...prev,
+                        address: { ...prev.address, country: e.target.value },
+                      }))
+                    }
+                    placeholder="India"
                   />
                 </div>
               </div>
@@ -983,10 +1254,11 @@ export default function PlatformControl() {
                 </div>
 
                 {/* Isolation Counts */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                   {[
                     ["Products", detailData.stats?.products ?? 0],
                     ["Categories", detailData.stats?.categories ?? 0],
+                    ["Staff", detailData.stats?.staff ?? 0],
                     ["Buyers", detailData.stats?.customers ?? 0],
                     ["Orders", detailData.stats?.orders ?? 0],
                   ].map(([label, val]) => (
@@ -996,6 +1268,41 @@ export default function PlatformControl() {
                     </div>
                   ))}
                 </div>
+
+                {/* Custom Storefront Domain Binding */}
+                <form onSubmit={handleSaveDomain} className="border border-slate-200 rounded-xl p-4 space-y-3">
+                  <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500">
+                    <FaGlobe className="text-secondary" /> Custom Storefront Domain
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center">
+                    <input
+                      type="text"
+                      value={domainInput}
+                      onChange={(e) => setDomainInput(e.target.value.toLowerCase())}
+                      placeholder="shop.pharmacy-domain.com"
+                      className="input h-9 text-xs font-mono flex-1"
+                    />
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 px-2">
+                      <input
+                        type="checkbox"
+                        checked={domainVerified}
+                        onChange={(e) => setDomainVerified(e.target.checked)}
+                        className="w-4 h-4 accent-primary"
+                      />
+                      Verified
+                    </label>
+                    <button
+                      type="submit"
+                      disabled={domainSaving}
+                      className="btn-outline h-9 px-3 text-xs min-h-0"
+                    >
+                      {domainSaving ? "Saving..." : "Save Domain"}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Leave blank and save to remove custom domain binding. Only verified domains resolve public storefronts.
+                  </p>
+                </form>
 
                 {/* Recent Audit Events */}
                 {detailData.auditLogs?.length > 0 && (
@@ -1017,10 +1324,11 @@ export default function PlatformControl() {
                 )}
 
                 <div className="flex flex-wrap justify-between gap-3 pt-3 border-t border-slate-100">
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     {detailData.store?.status === "active" ? (
                       <button
                         type="button"
+                        disabled={statusBusyId === detailData.store._id}
                         onClick={() => handleStatusChange(detailData.store, "suspended")}
                         className="px-3.5 py-2 rounded-lg text-xs font-semibold border border-amber-200 text-amber-700 hover:bg-amber-50 inline-flex items-center gap-1.5"
                       >
@@ -1030,6 +1338,7 @@ export default function PlatformControl() {
                       detailData.store?.status !== "archived" && (
                         <button
                           type="button"
+                          disabled={statusBusyId === detailData.store._id}
                           onClick={() => handleStatusChange(detailData.store, "active")}
                           className="btn-primary text-xs py-2"
                         >
@@ -1038,20 +1347,45 @@ export default function PlatformControl() {
                         </button>
                       )
                     )}
+                    {detailData.store?.status !== "archived" && (
+                      <button
+                        type="button"
+                        disabled={statusBusyId === detailData.store._id}
+                        onClick={() => setArchiveConfirmStore(detailData.store)}
+                        className="px-3.5 py-2 rounded-lg text-xs font-semibold border border-red-200 text-red-600 hover:bg-red-50 inline-flex items-center gap-1.5"
+                      >
+                        <FaArchive /> Archive
+                      </button>
+                    )}
                   </div>
-                  <Link
-                    to={`/?store=${encodeURIComponent(detailData.store?.slug || "")}`}
-                    onClick={() => setTenantConfig({ ...detailData.store, _previewMode: true })}
-                    className="btn-outline text-xs py-2"
-                  >
-                    <FaStore /> Open Storefront Preview
-                  </Link>
+                  {detailData.store?.status === "active" && (
+                    <Link
+                      to={`/?store=${encodeURIComponent(detailData.store?.slug || "")}`}
+                      onClick={() => setTenantConfig({ ...detailData.store, _previewMode: true })}
+                      className="btn-outline text-xs py-2"
+                    >
+                      <FaStore /> Open Storefront Preview
+                    </Link>
+                  )}
                 </div>
               </div>
             )}
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(archiveConfirmStore)}
+        title={`Archive ${archiveConfirmStore?.name || "Pharmacy"}?`}
+        message="Archiving immediately disables storefront access and buyer sign-in for this tenant."
+        confirmText="Archive Store"
+        onConfirm={async () => {
+          const target = archiveConfirmStore;
+          setArchiveConfirmStore(null);
+          if (target) await handleStatusChange(target, "archived");
+        }}
+        onCancel={() => setArchiveConfirmStore(null)}
+      />
     </div>
   );
 }

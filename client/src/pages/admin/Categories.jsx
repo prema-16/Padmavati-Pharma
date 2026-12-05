@@ -1,4 +1,5 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
+import { useSelector } from "react-redux";
 import { FaEdit, FaTrash, FaPlus, FaExclamationCircle, FaTags } from "react-icons/fa";
 import api from "../../services/api";
 import toast from "react-hot-toast";
@@ -8,6 +9,7 @@ import PageHeader from "../../components/ui/PageHeader";
 import StatusBadge from "../../components/ui/StatusBadge";
 import ConfirmDialog from "../../components/common/ConfirmDialog";
 import { useDocumentTitle } from "../../hooks/useDocumentTitle";
+import { hasStaffPermission } from "../../utils/permissions";
 
 function FieldError({ msg }) {
   if (!msg) return null;
@@ -21,20 +23,33 @@ function FieldError({ msg }) {
 
 export default function AdminCategories() {
   useDocumentTitle("Categories", "manage");
+  const { user } = useSelector((s) => s.auth);
+  const canWrite = hasStaffPermission(user, "catalog:write");
+  const isOwner = user?.role === "owner";
+
   const [categories, setCategories] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
   const [modal, setModal] = useState(null);
-  const [form, setForm] = useState({ name: "", description: "" });
+  const [form, setForm] = useState({ name: "", description: "", isActive: true });
   const [formErrors, setFormErrors] = useState({});
   const [confirm, setConfirm] = useState(null);
 
-  const load = () => {
-    api.get("/categories/all").then((r) => setCategories(r.data.categories)).finally(() => setLoading(false));
-  };
-  useEffect(() => { load(); }, []);
+  const load = useCallback(() => {
+    setLoading(true);
+    setError("");
+    api
+      .get("/categories/all")
+      .then((r) => setCategories(r.data.categories || []))
+      .catch((err) => {
+        setError(err.response?.data?.message || "Failed to load categories.");
+      })
+      .finally(() => setLoading(false));
+  }, []);
+  useEffect(() => { load(); }, [load]);
 
-  const openAdd = () => { setForm({ name: "", description: "" }); setFormErrors({}); setModal("add"); };
-  const openEdit = (c) => { setForm({ name: c.name, description: c.description || "" }); setFormErrors({}); setModal(c); };
+  const openAdd = () => { setForm({ name: "", description: "", isActive: true }); setFormErrors({}); setModal("add"); };
+  const openEdit = (c) => { setForm({ name: c.name, description: c.description || "", isActive: c.isActive !== false }); setFormErrors({}); setModal(c); };
 
   const validateForm = () => {
     const errs = {};
@@ -46,13 +61,22 @@ export default function AdminCategories() {
   const handleSave = async () => {
     if (!validateForm()) return;
     try {
-      if (modal === "add") await api.post("/categories", form);
-      else await api.put(`/categories/${modal._id}`, form);
+      const payload = {
+        name: form.name.trim(),
+        description: form.description.trim(),
+        ...(modal !== "add" ? { isActive: form.isActive } : {}),
+      };
+      if (modal === "add") await api.post("/categories", payload);
+      else await api.put(`/categories/${modal._id}`, payload);
       toast.success(modal === "add" ? "Category added!" : "Category updated!");
       setModal(null);
       load();
     } catch (err) {
-      toast.error(err.response?.data?.message || "Failed");
+      const msg =
+        err.response?.data?.errors?.[0]?.message ||
+        err.response?.data?.message ||
+        "Failed to save category";
+      toast.error(msg);
     }
   };
 
@@ -75,21 +99,32 @@ export default function AdminCategories() {
         title="Categories"
         subtitle={`${categories.length} therapeutic and product categories configured`}
         actions={
-          <button onClick={openAdd} className="btn-primary">
-            <FaPlus className="text-xs" /> Add Category
-          </button>
+          canWrite && (
+            <button onClick={openAdd} className="btn-primary">
+              <FaPlus className="text-xs" /> Add Category
+            </button>
+          )
         }
       />
 
       {loading ? (
         <Spinner label="Loading categories..." />
+      ) : error ? (
+        <div className="card">
+          <EmptyState
+            icon={FaTags}
+            title="Unable to load categories"
+            description={error}
+            action={<button onClick={load} className="btn-primary">Retry</button>}
+          />
+        </div>
       ) : categories.length === 0 ? (
         <div className="card">
           <EmptyState
             icon={FaTags}
             title="No categories configured"
             description="Group products cleanly into dosage forms or therapeutic segments."
-            action={<button onClick={openAdd} className="btn-primary">Add Category</button>}
+            action={canWrite ? <button onClick={openAdd} className="btn-primary">Add Category</button> : null}
           />
         </div>
       ) : (
@@ -118,12 +153,16 @@ export default function AdminCategories() {
                     </td>
                     <td className="px-5 py-3.5">
                       <div className="flex justify-end gap-1.5">
-                        <button onClick={() => openEdit(c)} className="w-8 h-8 bg-slate-100 text-slate-700 rounded-lg flex items-center justify-center hover:bg-primary hover:text-white transition-all min-h-0" aria-label="Edit category">
-                          <FaEdit className="text-xs" />
-                        </button>
-                        <button onClick={() => setConfirm(c._id)} className="w-8 h-8 bg-red-50 text-red-600 rounded-lg flex items-center justify-center hover:bg-red-600 hover:text-white transition-all min-h-0" aria-label="Delete category">
-                          <FaTrash className="text-xs" />
-                        </button>
+                        {canWrite && (
+                          <button onClick={() => openEdit(c)} className="w-8 h-8 bg-slate-100 text-slate-700 rounded-lg flex items-center justify-center hover:bg-primary hover:text-white transition-all min-h-0" aria-label="Edit category">
+                            <FaEdit className="text-xs" />
+                          </button>
+                        )}
+                        {isOwner && (
+                          <button onClick={() => setConfirm(c._id)} className="w-8 h-8 bg-red-50 text-red-600 rounded-lg flex items-center justify-center hover:bg-red-600 hover:text-white transition-all min-h-0" aria-label="Delete category">
+                            <FaTrash className="text-xs" />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -138,8 +177,8 @@ export default function AdminCategories() {
                 <div className="flex justify-between items-center gap-3">
                   <h4 className="font-semibold text-sm text-slate-900 truncate">{c.name}</h4>
                   <div className="flex items-center gap-1.5 flex-shrink-0">
-                    <button onClick={() => openEdit(c)} className="w-8 h-8 bg-slate-100 text-slate-700 rounded-lg flex items-center justify-center min-h-0"><FaEdit className="text-xs" /></button>
-                    <button onClick={() => setConfirm(c._id)} className="w-8 h-8 bg-red-50 text-red-600 rounded-lg flex items-center justify-center min-h-0"><FaTrash className="text-xs" /></button>
+                    {canWrite && <button onClick={() => openEdit(c)} className="w-8 h-8 bg-slate-100 text-slate-700 rounded-lg flex items-center justify-center min-h-0"><FaEdit className="text-xs" /></button>}
+                    {isOwner && <button onClick={() => setConfirm(c._id)} className="w-8 h-8 bg-red-50 text-red-600 rounded-lg flex items-center justify-center min-h-0"><FaTrash className="text-xs" /></button>}
                   </div>
                 </div>
                 <p className="text-xs text-slate-500 line-clamp-2">{c.description || "No description provided"}</p>
@@ -172,6 +211,17 @@ export default function AdminCategories() {
                 <label className="label">Description</label>
                 <textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="input" rows="3" placeholder="Optional category notes" />
               </div>
+              {modal !== "add" && (
+                <label className="flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.isActive}
+                    onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
+                    className="w-4 h-4 accent-primary"
+                  />
+                  <span>Active in Storefront Catalog</span>
+                </label>
+              )}
             </div>
             <div className="flex gap-3 mt-6">
               <button onClick={handleSave} className="btn-primary flex-1">Save</button>

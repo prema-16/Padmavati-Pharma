@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
+import axios from "axios";
 import {
   FaEye, FaEyeSlash, FaArrowLeft,
   FaUser, FaEnvelope, FaBuilding, FaPhone,
@@ -8,6 +9,7 @@ import {
   FaPills, FaFileInvoiceDollar, FaTruck,
 } from "react-icons/fa";
 import { register, clearError } from "../../redux/slices/authSlice";
+import { BASE_URL } from "../../services/api";
 import toast from "react-hot-toast";
 import PlatformLogo from "../../components/brand/PlatformLogo";
 import { useTenantBrand } from "../../context/TenantBrandContext";
@@ -39,10 +41,12 @@ const rules = {
 
 export default function Register() {
   useDocumentTitle("Create Account", "platform");
-  const { platform, tenant } = useTenantBrand();
+  const { platform, tenant, refreshTenantConfig } = useTenantBrand();
   const dispatch = useDispatch();
   const navigate = useNavigate();
+  const location = useLocation();
   const { loading, error, user } = useSelector((s) => s.auth);
+  const [availableStores, setAvailableStores] = useState([]);
   const [form, setForm] = useState({
     name: "", email: "", companyName: "",
     licenseNumber: "", phone: "", password: "", confirmPassword: "",
@@ -52,8 +56,23 @@ export default function Register() {
   const [showCPw, setShowCPw] = useState(false);
 
   useEffect(() => {
-    if (user) { toast.success("Account created! Welcome 🎉"); navigate("/"); }
-  }, [user]);
+    if (tenant.isConfigured) return;
+    let cancelled = false;
+    axios
+      .get(`${BASE_URL}/storefront/stores`, { timeout: 10000 })
+      .then((res) => {
+        if (!cancelled) setAvailableStores(res.data?.stores || []);
+      })
+      .catch(() => { });
+    return () => { cancelled = true; };
+  }, [tenant.isConfigured]);
+
+  useEffect(() => {
+    if (user) {
+      const isStaff = ["owner", "admin", "manager", "staff"].includes(user.role);
+      navigate(isStaff ? "/admin/dashboard" : "/");
+    }
+  }, [user, navigate]);
 
   useEffect(() => {
     if (error) { toast.error(error); dispatch(clearError()); }
@@ -85,7 +104,7 @@ export default function Register() {
     return Object.keys(newErrors).length === 0;
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!tenant.isConfigured) {
       toast.error("Open a pharmacy storefront (?store=<slug> or subdomain) to register.");
@@ -93,7 +112,10 @@ export default function Register() {
     }
     if (!validateAll()) return;
     const { confirmPassword, ...data } = form;
-    dispatch(register({ ...data, tenantSlug: tenant.slug || "" }));
+    const res = await dispatch(register({ ...data, tenantSlug: tenant.slug || "" }));
+    if (res.meta.requestStatus === "fulfilled") {
+      toast.success("Account created! Welcome");
+    }
   };
 
   const inputClass = (field) =>
@@ -161,9 +183,27 @@ export default function Register() {
             </div>
 
             {!tenant.isConfigured && (
-              <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
-                Select a pharmacy storefront via subdomain or{" "}
-                <span className="font-mono font-semibold">?store=&lt;slug&gt;</span> before creating a buyer account.
+              <div className="mb-4 px-3.5 py-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-2">
+                <p className="leading-relaxed">
+                  Select a pharmacy storefront below before creating a buyer account.
+                </p>
+                {availableStores.length > 0 && (
+                  <select
+                    aria-label="Select pharmacy storefront"
+                    defaultValue=""
+                    onChange={(e) => {
+                      if (e.target.value) refreshTenantConfig(e.target.value);
+                    }}
+                    className="input h-9 text-xs bg-white"
+                  >
+                    <option value="">Choose a pharmacy storefront...</option>
+                    {availableStores.map((s) => (
+                      <option key={s.slug} value={s.slug}>
+                        {s.name} ({s.slug})
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
             )}
 
@@ -343,7 +383,7 @@ export default function Register() {
 
             <p className="text-center text-sm text-gray-500 mt-5 mb-6">
               Already have an account?{" "}
-              <Link to="/login" className="text-primary font-semibold hover:underline">Sign in</Link>
+              <Link to={`/login${location.search || ""}`} className="text-primary font-semibold hover:underline">Sign in</Link>
             </p>
           </div>
         </div>

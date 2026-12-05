@@ -3,21 +3,23 @@ import { NavLink, Link, Outlet, useNavigate, useLocation } from "react-router-do
 import { useDispatch, useSelector } from "react-redux";
 import {
   FaTachometerAlt, FaPills, FaBoxOpen, FaUsers, FaTags,
-  FaStar, FaSignOutAlt, FaBars, FaStore, FaShieldAlt, FaTimes, FaCog,
+  FaStar, FaSignOutAlt, FaBars, FaStore, FaTimes, FaCog, FaWarehouse,
 } from "react-icons/fa";
-import { performLogout } from "../../redux/slices/authSlice";
+import { performLogout, syncStaffStoreContext } from "../../redux/slices/authSlice";
 import PlatformLogo from "../brand/PlatformLogo";
 import { useTenantBrand } from "../../context/TenantBrandContext";
 import { useDocumentTitle } from "../../hooks/useDocumentTitle";
+import { hasStaffPermission } from "../../utils/permissions";
 
 const links = [
-  { to: "/admin/dashboard", icon: FaTachometerAlt, label: "Overview", section: "Workspace" },
-  { to: "/admin/settings", icon: FaCog, label: "Branding & Settings", section: "Workspace" },
-  { to: "/admin/products", icon: FaPills, label: "Products", section: "Catalog" },
-  { to: "/admin/categories", icon: FaTags, label: "Categories", section: "Catalog" },
-  { to: "/admin/orders", icon: FaBoxOpen, label: "Orders", section: "Fulfillment" },
-  { to: "/admin/users", icon: FaUsers, label: "Customers & Staff", section: "Directory" },
-  { to: "/admin/reviews", icon: FaStar, label: "Reviews", section: "Directory" },
+  { to: "/admin/dashboard", icon: FaTachometerAlt, label: "Overview", section: "Workspace", permission: "reports:view" },
+  { to: "/admin/settings", icon: FaCog, label: "Branding & Settings", section: "Workspace", permission: "settings:manage" },
+  { to: "/admin/products", icon: FaPills, label: "Products", section: "Catalog", permission: "catalog:read" },
+  { to: "/admin/categories", icon: FaTags, label: "Categories", section: "Catalog", permission: "catalog:read" },
+  { to: "/admin/inventory", icon: FaWarehouse, label: "Inventory Logs", section: "Catalog", permission: "inventory:read" },
+  { to: "/admin/orders", icon: FaBoxOpen, label: "Orders & Inquiries", section: "Fulfillment", permission: "orders:read" },
+  { to: "/admin/users", icon: FaUsers, label: "Customers & Staff", section: "Directory", permission: ["orders:read", "staff:manage"] },
+  { to: "/admin/reviews", icon: FaStar, label: "Reviews", section: "Directory", permission: "catalog:read" },
 ];
 
 export default function AdminLayout() {
@@ -27,11 +29,23 @@ export default function AdminLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const { user } = useSelector((s) => s.auth);
-  const { platform, tenant } = useTenantBrand();
+  const { platform, tenant, refreshTenantConfig } = useTenantBrand();
+  const visibleLinks = links.filter((l) => {
+    if (!l.permission) return true;
+    if (Array.isArray(l.permission)) return l.permission.some((p) => hasStaffPermission(user, p));
+    return hasStaffPermission(user, l.permission);
+  });
+  const staffStores = Array.isArray(user?.stores) ? user.stores : [];
 
-  const handleLogout = () => {
-    dispatch(performLogout());
+  const handleLogout = async () => {
+    await dispatch(performLogout());
     navigate("/");
+  };
+
+  const handleSwitchStore = (nextSlug) => {
+    if (!nextSlug || nextSlug === tenant.slug) return;
+    dispatch(syncStaffStoreContext(nextSlug));
+    refreshTenantConfig(nextSlug);
   };
 
   const activeRoute = links.find((l) => location.pathname.startsWith(l.to));
@@ -57,14 +71,30 @@ export default function AdminLayout() {
           </span>
           <span className="w-1.5 h-1.5 rounded-full bg-accent-bright" />
         </div>
-        <p className="text-xs font-semibold text-white truncate mt-1">
-          {tenant.isConfigured ? tenant.name : "Default Workspace"}
-        </p>
+        {staffStores.length > 1 ? (
+          <select
+            value={tenant.slug || user?.storeSlug || ""}
+            onChange={(e) => handleSwitchStore(e.target.value)}
+            aria-label="Switch active pharmacy workspace"
+            className="mt-1.5 w-full rounded-lg bg-primary border border-white/15 px-2.5 py-1.5 text-xs font-semibold text-white outline-none focus:border-accent-bright"
+          >
+            {staffStores.map((m) => (
+              <option key={m.store?.slug} value={m.store?.slug}>
+                {m.store?.name} ({m.role})
+              </option>
+            ))}
+          </select>
+        ) : (
+          <p className="text-xs font-semibold text-white truncate mt-1">
+            {tenant.isConfigured ? tenant.name : "Default Workspace"}
+          </p>
+        )}
       </div>
 
       <nav className="flex-1 overflow-y-auto px-3 space-y-4">
         {["Workspace", "Catalog", "Fulfillment", "Directory"].map((section) => {
-          const sectionLinks = links.filter((l) => l.section === section);
+          const sectionLinks = visibleLinks.filter((l) => l.section === section);
+          if (sectionLinks.length === 0) return null;
           return (
             <div key={section}>
               <p className="text-[10px] font-bold uppercase tracking-widest text-slate-500 px-3 mb-1.5">
@@ -96,18 +126,11 @@ export default function AdminLayout() {
 
       <div className="mt-auto px-3 pt-4 border-t border-white/10 space-y-1">
         <Link
-          to="/"
+          to={tenant.slug ? `/?store=${encodeURIComponent(tenant.slug)}` : "/"}
           onClick={() => setSideOpen(false)}
           className="flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium text-slate-300 hover:bg-white/10 hover:text-white transition-all"
         >
           <FaStore className="w-4 text-accent-bright" /> Open {platform.suite.store.shortName}
-        </Link>
-        <Link
-          to="/platform"
-          onClick={() => setSideOpen(false)}
-          className="flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium text-slate-300 hover:bg-white/10 hover:text-white transition-all"
-        >
-          <FaShieldAlt className="w-4 text-accent-bright" /> {platform.suite.control.shortName} Console
         </Link>
         <button
           onClick={handleLogout}

@@ -1,5 +1,5 @@
 import { imgUrl } from "../../services/imageHelper";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { Link } from "react-router-dom";
 import { FaTrash, FaCartPlus, FaHeart, FaPills } from "react-icons/fa";
 import api from "../../services/api";
@@ -18,23 +18,49 @@ export default function Wishlist() {
   const dispatch = useDispatch();
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
 
-  useEffect(() => {
+  const loadWishlist = useCallback(() => {
+    setLoading(true);
+    setError("");
     api
       .get("/wishlist")
       .then((r) => setProducts(r.data.products || []))
+      .catch((err) => setError(err.response?.data?.message || "Failed to load saved items."))
       .finally(() => setLoading(false));
   }, []);
 
+  useEffect(() => {
+    loadWishlist();
+  }, [loadWishlist]);
+
   const remove = async (id) => {
-    await api.delete(`/wishlist/${id}`);
-    setProducts((p) => p.filter((x) => x._id !== id));
-    toast.success("Removed from wishlist");
+    try {
+      await api.delete(`/wishlist/${id}`);
+      setProducts((p) => p.filter((x) => x._id !== id));
+      toast.success("Removed from wishlist");
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Could not remove item");
+    }
   };
 
   if (loading) return <Spinner />;
 
   const storeEyebrow = tenant.isConfigured ? tenant.name : platform.suite.store.name;
+
+  if (error) {
+    return (
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
+        <EmptyState
+          icon={FaHeart}
+          suiteTag={storeEyebrow}
+          title="Unable to load wishlist"
+          description={error}
+          action={<button type="button" onClick={loadWishlist} className="btn-primary">Retry</button>}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10">

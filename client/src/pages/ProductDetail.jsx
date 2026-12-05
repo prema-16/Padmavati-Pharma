@@ -1,8 +1,8 @@
 import { imgUrl } from "../services/imageHelper";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useParams, Link } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
-import { FaStar, FaCartPlus, FaIndustry, FaPills, FaChevronRight } from "react-icons/fa";
+import { FaStar, FaCartPlus, FaIndustry, FaPills, FaChevronRight, FaHeart, FaRegHeart } from "react-icons/fa";
 import api from "../services/api";
 import { addToCart } from "../redux/slices/cartSlice";
 import Spinner from "../components/common/Spinner";
@@ -20,54 +20,115 @@ export default function ProductDetail() {
   const [reviews, setReviews] = useState([]);
   const [qty, setQty] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [inWishlist, setInWishlist] = useState(false);
+  const [wishlistBusy, setWishlistBusy] = useState(false);
   const [review, setReview] = useState({ rating: 0, comment: "" });
   const [submitting, setSubmitting] = useState(false);
 
   useDocumentTitle(product?.name || "Product Details", "store");
 
-  useEffect(() => {
+  const loadProduct = useCallback(() => {
     setLoading(true);
-    Promise.all([api.get(`/products/${id}`), api.get(`/reviews/${id}`)])
+    setError("");
+    Promise.all([
+      api.get(`/products/${id}`),
+      api.get(`/reviews/${id}`).catch(() => ({ data: { reviews: [] } })),
+    ])
       .then(([pr, rr]) => {
         setProduct(pr.data.product);
         setReviews(rr.data.reviews || []);
+        setQty(Math.max(1, pr.data.product?.minOrderQuantity || 1));
+      })
+      .catch((err) => {
+        if (err.response?.status !== 404) {
+          setError(err.response?.data?.message || "Failed to load product details.");
+        }
+        setProduct(null);
       })
       .finally(() => setLoading(false));
   }, [id]);
 
+  useEffect(() => {
+    loadProduct();
+  }, [loadProduct]);
+
+  useEffect(() => {
+    if (user?.role !== "customer") {
+      setInWishlist(false);
+      return;
+    }
+    api
+      .get("/wishlist")
+      .then((r) => setInWishlist((r.data.products || []).some((p) => p._id === id)))
+      .catch(() => {});
+  }, [user, id]);
+
   const handleAdd = () => {
     if (!user) return toast.error("Please login to add to cart");
+    if (user.role !== "customer") return toast.error("Only buyer accounts can add items to cart");
     dispatch(addToCart({ productId: id, quantity: qty }));
+  };
+
+  const handleWishlist = async () => {
+    if (!user || user.role !== "customer") return toast.error("Sign in as a buyer to save items");
+    setWishlistBusy(true);
+    try {
+      if (inWishlist) {
+        await api.delete(`/wishlist/${id}`);
+        setInWishlist(false);
+        toast.success("Removed from wishlist");
+      } else {
+        await api.post(`/wishlist/${id}`);
+        setInWishlist(true);
+        toast.success("Saved to wishlist");
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Failed to update wishlist");
+    } finally {
+      setWishlistBusy(false);
+    }
   };
 
   const handleReview = async (e) => {
     e.preventDefault();
     if (!review.rating) return toast.error("Please select a rating");
+    if ((review.comment || "").trim().length < 10) {
+      return toast.error("Review comment must be at least 10 characters");
+    }
     setSubmitting(true);
     try {
       await api.post("/reviews", { productId: id, ...review });
-      toast.success("Review submitted! Pending approval.");
+      toast.success("Review submitted! Pending pharmacy approval.");
       setReview({ rating: 0, comment: "" });
     } catch (err) {
-      toast.error(err.response?.data?.message || "Failed");
+      const msg =
+        err.response?.data?.errors?.[0]?.message ||
+        err.response?.data?.message ||
+        "Failed to submit review";
+      toast.error(msg);
     } finally {
       setSubmitting(false);
     }
   };
 
   if (loading) return <Spinner />;
-  if (!product) {
+  if (error || !product) {
     return (
       <div className="max-w-3xl mx-auto px-4 py-12">
         <EmptyState
           icon={FaPills}
           suiteTag={tenant.isConfigured ? tenant.name : platform.suite.store.name}
-          title="Product not found"
-          description="This medicine SKU may have been archived or removed from the catalog."
+          title={error ? "Unable to load product" : "Product not found"}
+          description={error || "This medicine SKU may have been archived or removed from the catalog."}
           action={
-            <Link to="/products" className="btn-outline">
-              Back to Catalog
-            </Link>
+            error ? (
+              <button onClick={loadProduct} className="btn-primary">Retry</button>
+            ) : (
+              <Link to="/products" className="btn-outline">
+                Back to Catalog
+              </Link>
+            )
           }
         />
       </div>
@@ -179,7 +240,7 @@ export default function ProductDetail() {
               )}
             </div>
             <p className="text-xs text-slate-500 mt-1.5">
-              GST {product.gstPercentage || 12}% applicable · Compliant wholesale pricing
+              GST {product.gstPercentage ?? 12}% applicable · Compliant wholesale pricing
             </p>
           </div>
 
@@ -212,41 +273,75 @@ export default function ProductDetail() {
           </div>
 
           {product.description && (
-            <p className="text-slate-600 text-sm leading-7 mb-6">{product.description}</p>
+            <p className="text-slate-600 text-sm leading-7 mb-4">{product.description}</p>
           )}
 
-          {user?.role === "customer" && product.stock > 0 && (
-            <div className="flex items-center gap-3">
-              <div className="flex items-center border border-slate-300 bg-white rounded-lg overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => setQty((q) => Math.max(1, q - 1))}
-                  className="px-3.5 py-2.5 font-bold text-slate-600 hover:bg-slate-100 transition-colors"
-                >
-                  −
-                </button>
-                <input
-                  type="number"
-                  value={qty}
-                  onChange={(e) =>
-                    setQty(Math.max(1, Math.min(product.stock, Number(e.target.value) || 1)))
-                  }
-                  className="w-14 text-center font-bold text-sm text-slate-900 border-none outline-none py-2.5 tabular-nums"
-                />
-                <button
-                  type="button"
-                  onClick={() => setQty((q) => Math.min(product.stock, q + 1))}
-                  className="px-3.5 py-2.5 font-bold text-slate-600 hover:bg-slate-100 transition-colors"
-                >
-                  +
-                </button>
-              </div>
+          {(product.medicalUsage || product.dosage) && (
+            <div className="grid sm:grid-cols-2 gap-3 mb-6">
+              {product.medicalUsage && (
+                <div className="bg-slate-50 border border-slate-200/80 rounded-lg p-3">
+                  <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-0.5">Medical Usage</p>
+                  <p className="text-xs text-slate-700 leading-relaxed">{product.medicalUsage}</p>
+                </div>
+              )}
+              {product.dosage && (
+                <div className="bg-slate-50 border border-slate-200/80 rounded-lg p-3">
+                  <p className="text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-0.5">Dosage Form</p>
+                  <p className="text-xs text-slate-700 leading-relaxed">{product.dosage}</p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {user?.role === "customer" && (
+            <div className="flex flex-wrap items-center gap-3">
+              {product.stock > 0 && (
+                <>
+                  <div className="flex items-center border border-slate-300 bg-white rounded-lg overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setQty((q) => Math.max(1, q - 1))}
+                      className="px-3.5 py-2.5 font-bold text-slate-600 hover:bg-slate-100 transition-colors"
+                    >
+                      −
+                    </button>
+                    <input
+                      type="number"
+                      value={qty}
+                      onChange={(e) =>
+                        setQty(Math.max(1, Math.min(product.stock, Number(e.target.value) || 1)))
+                      }
+                      className="w-14 text-center font-bold text-sm text-slate-900 border-none outline-none py-2.5 tabular-nums"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setQty((q) => Math.min(product.stock, q + 1))}
+                      className="px-3.5 py-2.5 font-bold text-slate-600 hover:bg-slate-100 transition-colors"
+                    >
+                      +
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAdd}
+                    className="btn-storefront flex-1 py-3 text-sm sm:text-base"
+                  >
+                    <FaCartPlus /> Add to Cart
+                  </button>
+                </>
+              )}
               <button
                 type="button"
-                onClick={handleAdd}
-                className="btn-storefront flex-1 py-3 text-sm sm:text-base"
+                onClick={handleWishlist}
+                disabled={wishlistBusy}
+                className={`px-4 py-3 rounded-lg border text-sm font-semibold inline-flex items-center gap-2 transition-colors ${
+                  inWishlist
+                    ? "border-red-200 bg-red-50 text-red-600"
+                    : "border-slate-300 bg-white text-slate-700 hover:border-primary"
+                }`}
               >
-                <FaCartPlus /> Add to Cart
+                {inWishlist ? <FaHeart /> : <FaRegHeart />}
+                <span>{inWishlist ? "Saved" : "Wishlist"}</span>
               </button>
             </div>
           )}

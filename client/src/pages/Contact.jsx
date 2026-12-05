@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { FaMapMarkerAlt, FaPhone, FaEnvelope, FaClock, FaExclamationCircle, FaBuilding } from "react-icons/fa";
+import { FaMapMarkerAlt, FaPhone, FaEnvelope, FaClock, FaExclamationCircle, FaBuilding, FaCheckCircle } from "react-icons/fa";
+import api from "../services/api";
 import toast from "react-hot-toast";
 import { useTenantBrand } from "../context/TenantBrandContext";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
@@ -20,6 +21,8 @@ export default function Contact() {
 
   const [form, setForm] = useState({ name: "", email: "", phone: "", company: "", subject: "", message: "" });
   const [errors, setErrors] = useState({});
+  const [submitting, setSubmitting] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
 
   const f = (k) => (e) => {
     const val = e.target.value;
@@ -49,12 +52,32 @@ export default function Contact() {
     return Object.keys(newErrors).length === 0;
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     if (!validateAll()) return;
-    toast.success("Message submitted cleanly.");
-    setForm({ name: "", email: "", phone: "", company: "", subject: "", message: "" });
-    setErrors({});
+    setSubmitting(true);
+    try {
+      await api.post("/storefront/inquiries", {
+        name: form.name.trim(),
+        email: form.email.trim(),
+        phone: form.phone.trim() || undefined,
+        company: form.company.trim() || undefined,
+        subject: form.subject,
+        message: form.message.trim(),
+      });
+      toast.success("Inquiry sent cleanly.");
+      setForm({ name: "", email: "", phone: "", company: "", subject: "", message: "" });
+      setErrors({});
+      setSubmitted(true);
+    } catch (err) {
+      const msg =
+        err.response?.data?.errors?.[0]?.message ||
+        err.response?.data?.message ||
+        "Failed to submit inquiry. Please try again.";
+      toast.error(msg);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const inputClass = (k) =>
@@ -141,6 +164,20 @@ export default function Contact() {
 
         <div className="bg-white border border-slate-200/90 rounded-2xl p-6 sm:p-8 shadow-saas-md">
           <h3 className="font-bold text-xl mb-6 text-slate-900">Send a Message</h3>
+          {submitted ? (
+            <div className="py-10 text-center space-y-4">
+              <div className="w-12 h-12 mx-auto rounded-xl bg-secondary-light border border-secondary/20 flex items-center justify-center">
+                <FaCheckCircle className="text-2xl text-secondary" />
+              </div>
+              <h4 className="font-bold text-lg text-slate-900">Inquiry Recorded</h4>
+              <p className="text-sm text-slate-500 max-w-sm mx-auto">
+                Your message has been logged for {tenant.isConfigured ? tenant.name : platform.name}.
+              </p>
+              <button type="button" onClick={() => setSubmitted(false)} className="btn-outline">
+                Send Another Message
+              </button>
+            </div>
+          ) : (
           <form onSubmit={handleSubmit} noValidate className="space-y-4">
             <div>
               <label className="label">Name <span className="text-red-500">*</span></label>
@@ -184,8 +221,11 @@ export default function Contact() {
               <FieldError msg={errors.message} />
             </div>
 
-            <button type="submit" className="btn-primary w-full py-3 text-sm">Send Message →</button>
+            <button type="submit" disabled={submitting} className="btn-primary w-full py-3 text-sm disabled:opacity-60">
+              {submitting ? "Sending..." : "Send Message →"}
+            </button>
           </form>
+          )}
         </div>
       </div>
     </div>

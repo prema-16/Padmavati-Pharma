@@ -26,6 +26,8 @@ export default function ResetPassword() {
   const location = useLocation();
   const dispatch = useDispatch();
   const { tenant } = useTenantBrand();
+  const isStaffReset = new URLSearchParams(location.search).get("type") === "staff";
+
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [showPwd, setShowPwd] = useState(false);
@@ -36,7 +38,14 @@ export default function ResetPassword() {
   const validateField = (name, val, all = { password, confirm }) => {
     if (name === "password") {
       if (!val) return "New password is required.";
-      if (val.length < 6) return "Password must be at least 6 characters.";
+      if (isStaffReset) {
+        if (val.length < 8) return "Staff password must be at least 8 characters.";
+        if (!/^(?=.*[A-Za-z])(?=.*\d).+$/.test(val)) {
+          return "Staff password must include at least one letter and one number.";
+        }
+      } else if (val.length < 6) {
+        return "Password must be at least 6 characters.";
+      }
     }
     if (name === "confirm") {
       if (!val) return "Please confirm your password.";
@@ -47,7 +56,7 @@ export default function ResetPassword() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!tenant.isConfigured) {
+    if (!isStaffReset && !tenant.isConfigured) {
       toast.error("Open the pharmacy reset link (?store=<slug> or subdomain) to reset your password.");
       return;
     }
@@ -57,7 +66,10 @@ export default function ResetPassword() {
 
     setLoading(true);
     try {
-      await api.put(`/customer/auth/resetpassword/${encodeURIComponent(token || "")}`, { password });
+      const endpoint = isStaffReset
+        ? `/staff/auth/resetpassword/${encodeURIComponent(token || "")}`
+        : `/customer/auth/resetpassword/${encodeURIComponent(token || "")}`;
+      await api.put(endpoint, { password });
       dispatch(clearCrossTenantSession());
       setDone(true);
       toast.success("Password reset successfully");
@@ -78,7 +90,9 @@ export default function ResetPassword() {
           <PlatformLogo size="md" variant="dark" showTagline={true} />
         </div>
 
-        <h1 className="text-2xl font-bold text-slate-900 text-center mb-2">Set New Password</h1>
+        <h1 className="text-2xl font-bold text-slate-900 text-center mb-2">
+          {isStaffReset ? "Set New Staff Password" : "Set New Password"}
+        </h1>
         <p className="text-slate-500 text-sm text-center mb-8">Enter a strong new password for your account</p>
 
         {done ? (
@@ -92,7 +106,6 @@ export default function ResetPassword() {
           </div>
         ) : (
           <form onSubmit={handleSubmit} noValidate className="bg-white border border-gray-100 rounded-2xl shadow-sm p-8 space-y-5">
-            {/* New Password */}
             <div>
               <label className="label">New Password</label>
               <div className="relative">
@@ -107,7 +120,7 @@ export default function ResetPassword() {
                   }}
                   onBlur={(e) => setErrors((p) => ({ ...p, password: validateField("password", e.target.value) }))}
                   className={inputClass("password")}
-                  placeholder="Min. 6 characters"
+                  placeholder={isStaffReset ? "Min. 8 chars with letter & number" : "Min. 6 characters"}
                 />
                 <button
                   type="button"
@@ -121,7 +134,6 @@ export default function ResetPassword() {
               <FieldError msg={errors.password} />
             </div>
 
-            {/* Confirm Password */}
             <div>
               <label className="label">Confirm Password</label>
               <div className="relative">
@@ -150,21 +162,13 @@ export default function ResetPassword() {
             </div>
 
             <button type="submit" disabled={loading} className="btn-primary w-full h-12 text-base disabled:opacity-60">
-              {loading ? (
-                <span className="flex items-center justify-center gap-2">
-                  <svg className="animate-spin h-4 w-4" viewBox="0 0 24 24" fill="none">
-                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
-                  </svg>
-                  Resetting...
-                </span>
-              ) : "Reset Password"}
+              {loading ? "Resetting..." : "Reset Password"}
             </button>
           </form>
         )}
 
         <p className="text-center mt-5">
-          <Link to="/login" className="text-primary text-sm hover:underline">← Back to Login</Link>
+          <Link to={`/login${location.search || ""}`} className="text-primary text-sm hover:underline">← Back to Login</Link>
         </p>
       </div>
     </div>

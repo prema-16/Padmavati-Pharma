@@ -1,11 +1,12 @@
 import { imgUrl } from "../../services/imageHelper";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 import { FaTrash, FaShoppingBag, FaArrowLeft, FaShoppingCart, FaPills, FaLock } from "react-icons/fa";
-import { fetchCart, updateCart, removeFromCart } from "../../redux/slices/cartSlice";
+import { fetchCart, updateCart, removeFromCart, clearCart } from "../../redux/slices/cartSlice";
 import Spinner from "../../components/common/Spinner";
 import EmptyState from "../../components/common/EmptyState";
+import ConfirmDialog from "../../components/common/ConfirmDialog";
 import PageHeader from "../../components/ui/PageHeader";
 import { useDocumentTitle } from "../../hooks/useDocumentTitle";
 import { useTenantBrand } from "../../context/TenantBrandContext";
@@ -15,7 +16,8 @@ export default function Cart() {
   const { platform, tenant } = useTenantBrand();
   const dispatch = useDispatch();
   const navigate = useNavigate();
-  const { items, subtotal, gstAmount, total, loading, archivedItems } = useSelector((s) => s.cart);
+  const { items, subtotal, gstAmount, total, loading, error, archivedItems } = useSelector((s) => s.cart);
+  const [confirmClear, setConfirmClear] = useState(false);
 
   useEffect(() => {
     dispatch(fetchCart());
@@ -29,6 +31,21 @@ export default function Cart() {
   if (loading) return <Spinner />;
 
   const storeEyebrow = tenant.isConfigured ? tenant.name : platform.suite.store.name;
+  const minOrder = tenant.settings?.minOrderAmount || 0;
+
+  if (error && !items?.length) {
+    return (
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
+        <EmptyState
+          icon={FaShoppingCart}
+          suiteTag={storeEyebrow}
+          title="Unable to load cart"
+          description={error}
+          action={<button type="button" onClick={() => dispatch(fetchCart())} className="btn-primary">Retry</button>}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10">
@@ -69,7 +86,7 @@ export default function Cart() {
             {items.map((item) => {
               if (!item.product) return null;
               const lineTotal = item.product.distributorPrice * item.quantity;
-              const gst = (lineTotal * (item.product.gstPercentage || 12)) / 100;
+              const gst = (lineTotal * (item.product.gstPercentage ?? 12)) / 100;
 
               return (
                 <div key={item._id} className="card p-4 flex gap-3.5 items-start">
@@ -137,12 +154,21 @@ export default function Cart() {
               );
             })}
 
-            <Link
-              to="/products"
-              className="inline-flex items-center gap-2 text-primary text-sm font-semibold py-2 hover:text-secondary transition-colors"
-            >
-              <FaArrowLeft className="text-xs" /> Continue Shopping
-            </Link>
+            <div className="flex items-center justify-between pt-2">
+              <Link
+                to="/products"
+                className="inline-flex items-center gap-2 text-primary text-sm font-semibold py-2 hover:text-secondary transition-colors"
+              >
+                <FaArrowLeft className="text-xs" /> Continue Shopping
+              </Link>
+              <button
+                type="button"
+                onClick={() => setConfirmClear(true)}
+                className="text-xs font-semibold text-red-600 hover:underline min-h-0"
+              >
+                Clear Cart
+              </button>
+            </div>
           </div>
 
           {/* Summary */}
@@ -168,6 +194,12 @@ export default function Cart() {
               <span className="text-primary text-lg">₹{(total || 0).toFixed(2)}</span>
             </div>
 
+            {minOrder > 0 && total < minOrder && (
+              <p className="mt-3 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                Minimum order for this storefront is ₹{minOrder.toFixed(2)} (add ₹{(minOrder - total).toFixed(2)} more).
+              </p>
+            )}
+
             <button
               type="button"
               onClick={() => navigate("/checkout")}
@@ -183,6 +215,18 @@ export default function Cart() {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmClear}
+        title="Clear Wholesale Cart?"
+        message="This will remove all items currently in your cart."
+        confirmText="Clear Cart"
+        onConfirm={async () => {
+          setConfirmClear(false);
+          await dispatch(clearCart());
+        }}
+        onCancel={() => setConfirmClear(false)}
+      />
     </div>
   );
 }

@@ -1,4 +1,5 @@
 import { useTenantBrand } from "../../context/TenantBrandContext";
+import { imgUrl } from "../../services/imageHelper";
 import PlatformLogo from "./PlatformLogo";
 
 /**
@@ -32,7 +33,7 @@ export default function TenantLogo({ size = "md", variant = "dark", showSublabel
     <div className="inline-flex items-center gap-2.5 min-w-0">
       {tenant.branding.logo ? (
         <img
-          src={tenant.branding.logo}
+          src={imgUrl(tenant.branding.logo)}
           alt={tenant.name}
           className={`${boxSize} rounded-xl object-contain bg-white border border-slate-200 p-1 flex-shrink-0`}
         />

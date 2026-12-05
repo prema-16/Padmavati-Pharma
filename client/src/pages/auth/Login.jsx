@@ -1,8 +1,10 @@
 import { useState, useEffect } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
+import axios from "axios";
 import { FaEnvelope, FaLock, FaEye, FaEyeSlash, FaArrowLeft, FaExclamationCircle, FaShieldAlt, FaBoxOpen, FaLayerGroup } from "react-icons/fa";
 import { login, clearError } from "../../redux/slices/authSlice";
+import { BASE_URL } from "../../services/api";
 import toast from "react-hot-toast";
 import PlatformLogo from "../../components/brand/PlatformLogo";
 import { useTenantBrand } from "../../context/TenantBrandContext";
@@ -24,11 +26,25 @@ export default function Login() {
   const { platform, tenant, refreshTenantConfig } = useTenantBrand();
   const dispatch = useDispatch();
   const navigate = useNavigate();
+  const location = useLocation();
   const { loading, error, user } = useSelector((s) => s.auth);
   const [authMode, setAuthMode] = useState("customer");
   const [form, setForm] = useState({ email: "", password: "" });
   const [errors, setErrors] = useState({});
   const [showPw, setShowPw] = useState(false);
+  const [availableStores, setAvailableStores] = useState([]);
+
+  useEffect(() => {
+    if (tenant.isConfigured) return;
+    let cancelled = false;
+    axios
+      .get(`${BASE_URL}/storefront/stores`, { timeout: 10000 })
+      .then((res) => {
+        if (!cancelled) setAvailableStores(res.data?.stores || []);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [tenant.isConfigured]);
 
   useEffect(() => {
     if (user) {
@@ -171,10 +187,28 @@ export default function Login() {
             </div>
 
             {authMode === "customer" && !tenant.isConfigured && (
-              <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
-                No active pharmacy storefront selected. Open a pharmacy subdomain or use{" "}
-                <span className="font-mono font-semibold">?store=&lt;slug&gt;</span> for buyer sign-in, or switch to{" "}
-                <strong>Pharmacy Staff</strong>.
+              <div className="mb-4 px-3.5 py-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-2">
+                <p className="leading-relaxed">
+                  Select an active pharmacy storefront for buyer sign-in, or switch to{" "}
+                  <strong>Pharmacy Staff</strong>.
+                </p>
+                {availableStores.length > 0 && (
+                  <select
+                    aria-label="Select pharmacy storefront"
+                    defaultValue=""
+                    onChange={(e) => {
+                      if (e.target.value) refreshTenantConfig(e.target.value);
+                    }}
+                    className="input h-9 text-xs bg-white"
+                  >
+                    <option value="">Choose a pharmacy storefront...</option>
+                    {availableStores.map((s) => (
+                      <option key={s.slug} value={s.slug}>
+                        {s.name} ({s.slug})
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
             )}
 
@@ -230,7 +264,10 @@ export default function Login() {
 
               {/* Forgot */}
               <div className="text-right -mt-1">
-                <Link to="/forgot-password" className="text-primary text-sm font-medium hover:underline">
+                <Link
+                  to={`/forgot-password${location.search || ""}`}
+                  className="text-primary text-sm font-medium hover:underline"
+                >
                   Forgot password?
                 </Link>
               </div>
@@ -255,10 +292,18 @@ export default function Login() {
 
             <p className="text-center text-sm text-gray-500 mt-5">
               Don't have an account?{" "}
-              <Link to="/register" className="text-primary font-semibold hover:underline">Register here</Link>
+              <Link to={`/register${location.search || ""}`} className="text-primary font-semibold hover:underline">Register here</Link>
             </p>
+            {!tenant.isConfigured && (
+              <p className="text-center text-xs text-slate-500 mt-3">
+                Platform Operator?{" "}
+                <Link to="/platform" className="text-secondary font-semibold hover:underline">
+                  Open {platform.suite.control.name}
+                </Link>
+              </p>
+            )}
             <p className="text-center mt-3 hidden md:block">
-              <Link to="/" className="text-gray-400 text-xs hover:text-gray-600">← Back to Home</Link>
+              <Link to={`/${location.search || ""}`} className="text-gray-400 text-xs hover:text-gray-600">← Back to Home</Link>
             </p>
           </div>
         </div>

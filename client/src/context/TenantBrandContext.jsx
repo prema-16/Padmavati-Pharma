@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, useCallback, useRef } from "react";
-import { useLocation } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 import axios from "axios";
 import { DEFAULT_TENANT_PROFILE, PLATFORM_BRAND } from "../config/brand";
@@ -10,6 +10,7 @@ import {
   extractPreviewSlugFromSearch,
 } from "../utils/tenantBrand";
 import { BASE_URL, setActiveTenantSlug } from "../services/api";
+import { imgUrl } from "../services/imageHelper";
 import { clearCrossTenantSession, syncStaffStoreContext } from "../redux/slices/authSlice";
 import { resetCart } from "../redux/slices/cartSlice";
 
@@ -34,6 +35,7 @@ const TenantBrandContext = createContext({
  */
 export function TenantBrandProvider({ initialStore = null, children }) {
   const location = useLocation();
+  const navigate = useNavigate();
   const dispatch = useDispatch();
   const { user, token } = useSelector((s) => s.auth);
 
@@ -49,6 +51,10 @@ export function TenantBrandProvider({ initialStore = null, children }) {
   const lastFetchedTargetRef = useRef(null);
   const pathnameRef = useRef(location.pathname);
   pathnameRef.current = location.pathname;
+  const searchRef = useRef(location.search);
+  searchRef.current = location.search;
+  const hashRef = useRef(location.hash);
+  hashRef.current = location.hash;
   const authSnapshotRef = useRef({ user, token });
   authSnapshotRef.current = { user, token };
 
@@ -76,6 +82,10 @@ export function TenantBrandProvider({ initialStore = null, children }) {
         dispatch(clearCrossTenantSession());
         dispatch(resetCart());
       }
+      const nextParams = new URLSearchParams(location.search);
+      nextParams.delete("store");
+      const cleanQs = nextParams.toString();
+      navigate(`${location.pathname}${cleanQs ? `?${cleanQs}` : ""}`, { replace: true });
       return;
     }
     if (urlPreviewSlug !== sessionPreviewSlug) {
@@ -83,7 +93,18 @@ export function TenantBrandProvider({ initialStore = null, children }) {
       setActiveTenantSlug(urlPreviewSlug);
       lastFetchedTargetRef.current = null;
     }
-  }, [urlPreviewSlug, sessionPreviewSlug, dispatch]);
+  }, [urlPreviewSlug, sessionPreviewSlug, dispatch, navigate, location.pathname, location.search]);
+
+  // Keep ?store=<slug> in URL during SPA navigation when preview-mode tenant is active so refreshes preserve storefront
+  useEffect(() => {
+    if (!sessionPreviewSlug || urlPreviewSlug) return;
+    if (location.pathname.startsWith("/platform") || location.pathname.startsWith("/activate-owner")) return;
+    const params = new URLSearchParams(location.search);
+    if (!params.get("store")) {
+      params.set("store", sessionPreviewSlug);
+      navigate(`${location.pathname}?${params.toString()}${location.hash || ""}`, { replace: true });
+    }
+  }, [sessionPreviewSlug, urlPreviewSlug, location.pathname, location.search, location.hash, navigate]);
 
   const reconcileSessionForStore = useCallback(
     (resolvedStore) => {
@@ -235,8 +256,9 @@ export function TenantBrandProvider({ initialStore = null, children }) {
       if (defaultFaviconRef.current === null) {
         defaultFaviconRef.current = iconLink.getAttribute("href") || "";
       }
+      const rawIcon = tenant.branding.favicon || tenant.branding.logo;
       const nextFavicon = tenant.isConfigured
-        ? tenant.branding.favicon || tenant.branding.logo || defaultFaviconRef.current
+        ? imgUrl(rawIcon) || defaultFaviconRef.current
         : defaultFaviconRef.current;
       if (nextFavicon) {
         iconLink.setAttribute("href", nextFavicon);
@@ -272,17 +294,45 @@ export function TenantBrandProvider({ initialStore = null, children }) {
     setTenantError(null);
     setRawTenant(null);
     dispatch(resetCart());
-  }, [dispatch]);
 
-  const refreshTenantConfig = useCallback((overrideSlug = null) => {
-    if (typeof overrideSlug === "string" && overrideSlug.trim()) {
-      const normalized = overrideSlug.trim().toLowerCase();
-      setSessionPreviewSlug(normalized);
-      setActiveTenantSlug(normalized);
+    const currentSearch = searchRef.current || "";
+    if (extractPreviewSlugFromSearch(currentSearch)) {
+      const nextParams = new URLSearchParams(currentSearch);
+      nextParams.delete("store");
+      const cleanQs = nextParams.toString();
+      navigate(`${pathnameRef.current}${cleanQs ? `?${cleanQs}` : ""}${hashRef.current || ""}`, {
+        replace: true,
+      });
     }
-    lastFetchedTargetRef.current = null;
-    setReloadSeq((n) => n + 1);
-  }, []);
+  }, [dispatch, navigate]);
+
+  const refreshTenantConfig = useCallback(
+    (overrideSlug = null) => {
+      if (typeof overrideSlug === "string" && overrideSlug.trim()) {
+        const normalized = overrideSlug.trim().toLowerCase();
+        setSessionPreviewSlug(normalized);
+        setActiveTenantSlug(normalized);
+
+        const currentSearch = searchRef.current || "";
+        const currentUrlSlug = extractPreviewSlugFromSearch(currentSearch);
+        if (
+          currentUrlSlug &&
+          currentUrlSlug !== normalized &&
+          !pathnameRef.current.startsWith("/platform") &&
+          !pathnameRef.current.startsWith("/activate-owner")
+        ) {
+          const nextParams = new URLSearchParams(currentSearch);
+          nextParams.set("store", normalized);
+          navigate(`${pathnameRef.current}?${nextParams.toString()}${hashRef.current || ""}`, {
+            replace: true,
+          });
+        }
+      }
+      lastFetchedTargetRef.current = null;
+      setReloadSeq((n) => n + 1);
+    },
+    [navigate]
+  );
 
   const value = useMemo(
     () => ({

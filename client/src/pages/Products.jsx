@@ -1,8 +1,8 @@
 import { imgUrl } from "../services/imageHelper";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
-import { FaSearch, FaCartPlus, FaPills } from "react-icons/fa";
+import { FaSearch, FaCartPlus, FaPills, FaHeart, FaRegHeart } from "react-icons/fa";
 import api from "../services/api";
 import { addToCart } from "../redux/slices/cartSlice";
 import EmptyState from "../components/common/EmptyState";
@@ -31,50 +31,74 @@ export default function Products() {
   const [searchParams] = useSearchParams();
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState([]);
+  const [wishlistIds, setWishlistIds] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [addingId, setAddingId] = useState("");
   const [pagination, setPagination] = useState({});
   const [filters, setFilters] = useState({
     search: searchParams.get("search") || "",
     category: searchParams.get("category") || "",
     sort: searchParams.get("sort") || "-createdAt",
+    inStock: searchParams.get("inStock") || "",
     page: 1,
   });
 
-  // Track previous searchParam values to only sync when they actually change
   const prevParams = useRef({
     search: searchParams.get("search") || "",
     category: searchParams.get("category") || "",
     sort: searchParams.get("sort") || "",
+    inStock: searchParams.get("inStock") || "",
   });
 
   useEffect(() => {
-    api.get("/categories").then((r) => setCategories(r.data.categories || []));
-  }, []);
+    api.get("/categories").then((r) => setCategories(r.data.categories || [])).catch(() => {});
+  }, [tenant.slug]);
 
-  // Sync filters from URL only when param values genuinely change
+  useEffect(() => {
+    if (user?.role !== "customer") {
+      setWishlistIds([]);
+      return;
+    }
+    api
+      .get("/wishlist")
+      .then((r) => setWishlistIds((r.data.products || []).map((p) => p._id)))
+      .catch(() => {});
+  }, [user, tenant.slug]);
+
   useEffect(() => {
     const newSearch = searchParams.get("search") || "";
     const newCategory = searchParams.get("category") || "";
     const newSort = searchParams.get("sort") || "";
+    const newInStock = searchParams.get("inStock") || "";
 
     if (
       newSearch !== prevParams.current.search ||
       newCategory !== prevParams.current.category ||
-      newSort !== prevParams.current.sort
+      newSort !== prevParams.current.sort ||
+      newInStock !== prevParams.current.inStock
     ) {
-      prevParams.current = { search: newSearch, category: newCategory, sort: newSort };
+      prevParams.current = { search: newSearch, category: newCategory, sort: newSort, inStock: newInStock };
       setFilters({
         search: newSearch,
         category: newCategory,
         sort: newSort || "-createdAt",
+        inStock: newInStock,
         page: 1,
       });
     }
   }, [searchParams]);
 
-  useEffect(() => {
+  const loadProducts = useCallback(() => {
     setLoading(true);
-    const params = new URLSearchParams(filters);
+    setError("");
+    const params = new URLSearchParams();
+    if (filters.search) params.set("search", filters.search);
+    if (filters.category) params.set("category", filters.category);
+    if (filters.sort) params.set("sort", filters.sort);
+    if (filters.inStock === "true") params.set("inStock", "true");
+    params.set("page", String(filters.page));
+
     api
       .get(`/products?${params}`)
       .then((r) => {
@@ -85,15 +109,46 @@ export default function Products() {
           total: r.data.total,
         });
       })
+      .catch((err) => {
+        setError(err.response?.data?.message || "Failed to load catalog products.");
+      })
       .finally(() => setLoading(false));
   }, [filters]);
 
-  const handleFilter = (key, val) => setFilters((p) => ({ ...p, [key]: val, page: 1 }));
-  const resetFilters = () => setFilters({ search: "", category: "", sort: "-createdAt", page: 1 });
+  useEffect(() => {
+    loadProducts();
+  }, [loadProducts]);
 
-  const handleAddToCart = (productId) => {
+  const handleFilter = (key, val) => setFilters((p) => ({ ...p, [key]: val, page: 1 }));
+  const resetFilters = () => setFilters({ search: "", category: "", sort: "-createdAt", inStock: "", page: 1 });
+
+  const handleAddToCart = async (productId) => {
     if (!user) return toast.error("Please login to add to cart");
-    dispatch(addToCart({ productId, quantity: 1 }));
+    if (user.role !== "customer") return toast.error("Switch to a Buyer Account to place orders");
+    setAddingId(productId);
+    try {
+      await dispatch(addToCart({ productId, quantity: 1 }));
+    } finally {
+      setAddingId("");
+    }
+  };
+
+  const toggleWishlist = async (productId) => {
+    if (!user || user.role !== "customer") return toast.error("Sign in as a buyer to save items");
+    const isSaved = wishlistIds.includes(productId);
+    try {
+      if (isSaved) {
+        await api.delete(`/wishlist/${productId}`);
+        setWishlistIds((prev) => prev.filter((id) => id !== productId));
+        toast.success("Removed from wishlist");
+      } else {
+        await api.post(`/wishlist/${productId}`);
+        setWishlistIds((prev) => [...prev, productId]);
+        toast.success("Saved to wishlist");
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || "Wishlist update failed");
+    }
   };
 
   const imgSrc = (img) => (img ? imgUrl(img) : null);
@@ -151,7 +206,16 @@ export default function Products() {
               ))}
             </select>
           </div>
-          {(filters.search || filters.category || filters.sort !== "-createdAt") && (
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-600 cursor-pointer px-2">
+            <input
+              type="checkbox"
+              checked={filters.inStock === "true"}
+              onChange={(e) => handleFilter("inStock", e.target.checked ? "true" : "")}
+              className="w-4 h-4 accent-primary"
+            />
+            <span>In Stock Only</span>
+          </label>
+          {(filters.search || filters.category || filters.inStock === "true" || filters.sort !== "-createdAt") && (
             <button onClick={resetFilters} className="btn-outline py-2.5 text-xs sm:text-sm whitespace-nowrap">
               Reset
             </button>
@@ -197,6 +261,18 @@ export default function Products() {
             <Skeleton key={i} />
           ))}
         </div>
+      ) : error ? (
+        <EmptyState
+          icon={FaPills}
+          suiteTag={storeEyebrow}
+          title="Unable to load catalog"
+          description={error}
+          action={
+            <button onClick={loadProducts} className="btn-primary">
+              Retry
+            </button>
+          }
+        />
       ) : products.length === 0 ? (
         <EmptyState
           icon={FaSearch}
@@ -296,13 +372,30 @@ export default function Products() {
                       >
                         Details
                       </Link>
-                      {user?.role === "customer" && p.stock > 0 && (
-                        <button
-                          onClick={() => handleAddToCart(p._id)}
-                          className="btn-storefront flex-1 py-2 px-2.5 text-xs justify-center min-h-0"
-                        >
-                          <FaCartPlus className="text-[11px]" /> Add
-                        </button>
+                      {user?.role === "customer" && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => toggleWishlist(p._id)}
+                            aria-label={wishlistIds.includes(p._id) ? "Remove from wishlist" : "Add to wishlist"}
+                            className={`px-2.5 py-2 rounded-lg border text-xs min-h-0 transition-colors ${
+                              wishlistIds.includes(p._id)
+                                ? "border-red-200 bg-red-50 text-red-500"
+                                : "border-slate-200 text-slate-400 hover:text-red-500 hover:border-red-200"
+                            }`}
+                          >
+                            {wishlistIds.includes(p._id) ? <FaHeart /> : <FaRegHeart />}
+                          </button>
+                          {p.stock > 0 && (
+                            <button
+                              onClick={() => handleAddToCart(p._id)}
+                              disabled={addingId === p._id}
+                              className="btn-storefront flex-1 py-2 px-2.5 text-xs justify-center min-h-0 disabled:opacity-60"
+                            >
+                              <FaCartPlus className="text-[11px]" /> {addingId === p._id ? "..." : "Add"}
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
